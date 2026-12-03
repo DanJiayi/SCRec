@@ -7,7 +7,7 @@
 #    - 16 for Sports_and_Outdoors and Toys_and_Games
 
 dataset:
-  name: "Beauty" 
+  name: "Toys_and_Games" 
   max_items_per_seq: 128
   type: "AmazonReviews2014"
   features_needed: ["title", "brand", "categories"]
@@ -32,7 +32,7 @@ RQ-VAE:
   input_dim: 512 
   hidden_dim: [1024, 512]
   latent_dim: 256
-  num_layers: 32
+  num_layers: 16
   code_book_size: 256
   dropout: 0.0
   beta: 0.25

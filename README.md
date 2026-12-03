@@ -1,3 +1,5 @@
+This repository contains the code for the paper "Addressing Cross-Stage Decoupling of Semantic and Collaborative Signals in Generative Recommendation".
+
 ## 🚀 Quick Start
 
 #### Step 1: Extract Embeddings
@@ -40,7 +42,7 @@ bash run.sh
 ---
 ## 🔧 Plug-and-play Module
 
-We also implement CSA as a light-weight plug-and-play module and evaluate its performance on both TIGER[1] and LIGER[2]. You can reproduce the plug-and-play experiments in the `csa-plug-and-play` directory by following the instructions in:
+We also implement our proposed framework as a light-weight plug-and-play module and evaluate its performance on both TIGER[1] and LIGER[2]. You can reproduce the plug-and-play experiments in the `csa-plug-and-play` directory by following the instructions in:
 
 ```
 csa-plug-and-play/readme.md

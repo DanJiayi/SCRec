@@ -25,8 +25,8 @@ code_weight_tau: 1.0
 
 # Semantic ID configs
 use_rqvae_codebook: true
-rqvae_codebook_path: "cache/AmazonReviews2014/{category}/codebook/codebook-text.json"
-rqvae_model_path: "ckpt/{category}/rqvae/rqvae-{category}-text.pth"
+rqvae_codebook_path: "cache/AmazonReviews2014/{category}/codebook/codebook-mmg.json"
+rqvae_model_path: "ckpt/{category}/rqvae/rqvae-{category}-mmg.pth"
 
 n_codebook: 32
 codebook_size: 256
