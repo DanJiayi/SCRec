@@ -12,7 +12,7 @@ Pipeline
 --------
     all_item_seqs.json + item_plain_text.txt
         -> "The user has purchased: t1, t2, ..., tN."
-        -> pretrained text encoder (SentenceTransformer)
+        -> pretrained text encoder (SentenceTransformer) OR an embeddings API
         -> user-level vectors
 
 Outputs (under ``cache/AmazonReviews2014/{category}/processed/``)
@@ -32,11 +32,20 @@ Example
     # 0) offline check of the prompts, no torch / no model needed
     python3 preprocess/encode_users.py --category Beauty --dry-run
 
-    # 1) encode with a local sentence-transformers checkpoint
+    # 1a) encode with a local sentence-transformers checkpoint
     python3 preprocess/encode_users.py \
         --category Beauty \
         --model-path ../sentence-t5-base \
         --max-items 50 --pca-dim 512
+
+    # 1b) or encode via an OpenAI-compatible embeddings API (no local model
+    #     download needed; supports any base_url: OpenAI / SiliconFlow /
+    #     DashScope / local vllm, and resumes from a checkpoint after breaks)
+    OPENAI_API_KEY=sk-xxx OPENAI_BASE_URL=https://api.openai.com/v1 \
+    python3 preprocess/encode_users.py \
+        --category Beauty \
+        --api-model text-embedding-3-large \
+        --pca-dim 512
 """
 
 import argparse
@@ -185,6 +194,147 @@ def encode_texts(texts, model_path: str, device: str, batch_size: int):
     return embeddings
 
 
+# ------------------------------------------------------------------ api encoding
+
+def _safe_model_name(model: str) -> str:
+    keep = [c if (c.isalnum() or c in "-_.") else "-" for c in model]
+    return "".join(keep).strip("-")[:80] or "api-model"
+
+
+def api_checkpoint_dir(category: str, model: str) -> Path:
+    return processed_dir_for(category) / "api_checkpoints" / _safe_model_name(model)
+
+
+def load_api_checkpoint(ckpt_dir: Path, model: str):
+    """-> ({user_asin: row_index}, dim) of everything finished so far."""
+    meta_path = ckpt_dir / "meta.json"
+    if not meta_path.exists():
+        return {}, None
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if meta.get("model") != model:
+        raise SystemExit(
+            f"[ERROR] checkpoint at {ckpt_dir} was built with model "
+            f"'{meta.get('model')}' but you requested '{model}'. Mixing "
+            "embedding models corrupts the matrix - delete that directory "
+            "or keep using one model per category."
+        )
+    done = {}
+    index_path = ckpt_dir / "index.jsonl"
+    if index_path.exists():
+        with open(index_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    rec = json.loads(line)
+                    done[rec["user"]] = rec["row"]
+    return done, meta.get("dim")
+
+
+def append_api_checkpoint(ckpt_dir: Path, model: str, users_batch, emb_batch, dim: int):
+    """Append one *successful* batch to the checkpoint.
+
+    Layout under ``processed/api_checkpoints/{safe_model}/``:
+        meta.json     {"model": ..., "dim": ...}
+        rows.f32      raw float32, one row per user embedding
+        index.jsonl   one ``{"user": ..., "row": n}`` per finished user
+
+    Rows are written before the index lines, so a crash in between only
+    leaves unreferenced trailing rows (harmless). Row indices are derived
+    from the rows.f32 file size, which stays correct even with orphans.
+    """
+    import numpy as np
+
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    rows_path = ckpt_dir / "rows.f32"
+    if not (ckpt_dir / "meta.json").exists():
+        with open(ckpt_dir / "meta.json", "w", encoding="utf-8") as f:
+            json.dump({"model": model, "dim": dim}, f)
+
+    with open(rows_path, "ab") as f:
+        f.write(np.asarray(emb_batch, dtype=np.float32).tobytes())
+    batch_start = rows_path.stat().st_size // (4 * dim) - len(users_batch)
+    with open(ckpt_dir / "index.jsonl", "a", encoding="utf-8") as f:
+        for i, user in enumerate(users_batch):
+            f.write(json.dumps({"user": user, "row": batch_start + i}) + "\n")
+
+
+def read_api_rows(ckpt_dir: Path, dim: int):
+    import numpy as np
+    return np.fromfile(ckpt_dir / "rows.f32", dtype=np.float32).reshape(-1, dim)
+
+
+def encode_texts_api(users, texts, model, api_key, base_url, batch_size,
+                     ckpt_dir, max_retries=3):
+    """Encode via an OpenAI-compatible embeddings API, resumable.
+
+    Returns a numpy (N, dim) float32 matrix aligned with ``users``.
+    Interrupted runs can simply be re-executed: already encoded users are
+    read back from the checkpoint and never re-billed.
+    """
+    import time
+
+    import numpy as np
+    try:
+        from openai import OpenAI
+    except ImportError as exc:  # pragma: no cover - environment dependent
+        raise ImportError("openai SDK is required for --api-model: pip install openai") from exc
+
+    done, ckpt_dim = load_api_checkpoint(ckpt_dir, model)
+    pending = [(u, t) for u, t in zip(users, texts) if u not in done]
+    print(f"[API] model={model}  base_url={base_url or 'default'}  "
+          f"checkpoint={ckpt_dir}")
+    print(f"[API] already encoded: {len(done)}   pending: {len(pending)}   "
+          f"batch_size={batch_size}")
+
+    if pending:
+        client = OpenAI(api_key=api_key, **({"base_url": base_url} if base_url else {}))
+        for start in range(0, len(pending), batch_size):
+            batch = pending[start:start + batch_size]
+            batch_users = [u for u, _ in batch]
+            batch_texts = [t for _, t in batch]
+
+            emb = None
+            for attempt in range(1, max_retries + 1):
+                try:
+                    resp = client.embeddings.create(input=batch_texts, model=model)
+                    data = sorted(resp.data, key=lambda d: getattr(d, "index", 0))
+                    if len(data) != len(batch_texts):
+                        raise ValueError(
+                            f"API returned {len(data)} embeddings for "
+                            f"{len(batch_texts)} inputs"
+                        )
+                    emb = np.asarray([d.embedding for d in data], dtype=np.float32)
+                    break
+                except Exception as exc:  # noqa: BLE001 - want retry on anything
+                    if attempt == max_retries:
+                        raise
+                    wait = 5 * attempt
+                    print(f"[API] batch {start}-{start + len(batch)} failed "
+                          f"({attempt}/{max_retries}): {exc} -> retry in {wait}s")
+                    time.sleep(wait)
+
+            dim = int(emb.shape[1])
+            if ckpt_dim is None:
+                ckpt_dim = dim
+            if dim != ckpt_dim:
+                raise SystemExit(
+                    f"[ERROR] embedding dim changed mid-run: "
+                    f"checkpoint={ckpt_dim}, api={dim}"
+                )
+            append_api_checkpoint(ckpt_dir, model, batch_users, emb, dim)
+            print(f"[API] {start + len(batch)}/{len(pending)} pending encoded "
+                  f"(dim={dim})")
+
+    if ckpt_dim is None:
+        raise SystemExit("[ERROR] nothing encoded and no usable checkpoint")
+
+    done, _ = load_api_checkpoint(ckpt_dir, model)
+    rows = read_api_rows(ckpt_dir, ckpt_dim)
+    embeddings = np.stack([rows[done[u]] for u in users]).astype(np.float32)
+    return embeddings
+
+
 # ------------------------------------------------------------------ storage
 
 def save_outputs(category: str, prompts: dict, embeddings, model_path: str,
@@ -301,6 +451,21 @@ def main():
                         help="Only encode the first N users (debug)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Only build prompts and print stats, no model needed")
+
+    # ---- API mode (alternative to a local sentence-transformers model) ----
+    parser.add_argument("--api-model", type=str, default=None,
+                        help="Encode via an OpenAI-compatible embeddings API instead of "
+                             "a local model, e.g. text-embedding-3-large. Mutually "
+                             "exclusive with --model-path usage")
+    parser.add_argument("--api-key", type=str, default=os.environ.get("OPENAI_API_KEY"),
+                        help="API key (default: env OPENAI_API_KEY)")
+    parser.add_argument("--base-url", type=str, default=os.environ.get("OPENAI_BASE_URL"),
+                        help="OpenAI-compatible endpoint (default: env OPENAI_BASE_URL), "
+                             "e.g. https://api.siliconflow.cn/v1 or a local vllm server")
+    parser.add_argument("--api-batch-size", type=int, default=100,
+                        help="Users per embeddings request")
+    parser.add_argument("--max-retries", type=int, default=3,
+                        help="Retries per API batch before giving up")
     args = parser.parse_args()
 
     category = args.category
@@ -343,25 +508,45 @@ def main():
         print("[dry-run] prompts built, skipping encoding.")
         return
 
-    device = args.device
-    if device is None:
-        try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        except ImportError:
-            device = "cpu"
-    print(f"[INFO] encoder: {args.model_path}  device: {device}  batch: {args.batch_size}")
-
     users = list(prompts.keys())
     texts = [prompts[u] for u in users]
-    embeddings = encode_texts(texts, args.model_path, device, args.batch_size)
+
+    if args.api_model:
+        if not args.api_key:
+            raise SystemExit("[ERROR] --api-model requires --api-key or env OPENAI_API_KEY")
+        model_label = f"api:{args.api_model}"
+        stats["encoder"] = "api"
+        print(f"[INFO] encoder: {model_label}  batch: {args.api_batch_size}")
+        embeddings = encode_texts_api(
+            users=users,
+            texts=texts,
+            model=args.api_model,
+            api_key=args.api_key,
+            base_url=args.base_url,
+            batch_size=args.api_batch_size,
+            ckpt_dir=api_checkpoint_dir(category, args.api_model),
+            max_retries=args.max_retries,
+        )
+    else:
+        model_label = args.model_path
+        stats["encoder"] = "local"
+        device = args.device
+        if device is None:
+            try:
+                import torch
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+            except ImportError:
+                device = "cpu"
+        print(f"[INFO] encoder: {model_label}  device: {device}  batch: {args.batch_size}")
+        embeddings = encode_texts(texts, model_label, device, args.batch_size)
+
     print(f"[INFO] encoded: {embeddings.shape}")
 
     save_outputs(
         category=category,
         prompts=prompts,
         embeddings=embeddings,
-        model_path=args.model_path,
+        model_path=model_label,
         pca_dim=args.pca_dim,
         stats=stats,
     )

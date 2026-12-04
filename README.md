@@ -61,6 +61,24 @@ python3 train_rqvae_user_sid.py --category Beauty \
     --config quantization/rqvae_user_config.yaml
 ```
 
+Encoding can also go through any **OpenAI-compatible embeddings API** instead of a
+local model (no model download, resumes from a checkpoint after network breaks;
+already-encoded users are never re-billed):
+
+```bash
+OPENAI_API_KEY=sk-xxx OPENAI_BASE_URL=https://api.openai.com/v1 \
+python3 preprocess/encode_users.py --category Beauty \
+    --api-model text-embedding-3-large --pca-dim 512
+# or via the launcher
+API_MODEL=text-embedding-3-large bash run_user_sid.sh Beauty
+```
+
+API checkpoints live under
+`processed/api_checkpoints/{model}/` (`meta.json` + `rows.f32` + `index.jsonl`);
+delete that directory only when switching embedding models, otherwise the run
+resumes automatically. All users of one category must be encoded with the
+**same** model - mixing models corrupts the matrix.
+
 Generated artifacts (per category):
 
 | File | Content |
