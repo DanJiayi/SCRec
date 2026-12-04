@@ -1,0 +1,40 @@
+# Config for training a *user* RQ-VAE (user Semantic ID), i.e. quantizing
+# user-level behaviour embeddings produced by `preprocess/encode_users.py`.
+#
+# Differences vs. `quantization/rqvae_config.yaml` (item SID):
+#   - user count is ~20k-35k (similar to item count) but each user vector is a
+#     *history-level* abstraction, so fewer code layers are usually enough;
+#   - `input_dim` is informational only: the training script infers the real
+#     dimension from the embedding matrix.
+#
+# To switch dataset: change `dataset.name` (or pass `--category` on the CLI).
+
+dataset:
+  name: "Beauty"
+  type: "AmazonReviews2014"
+  cache_dir: "cache"
+
+data_processing:
+  # Auto-detected by train_rqvae_user_sid.py when left null:
+  # prefer `user_pca_embeddings_{pca_dim}d.npy`, fallback to `user_embeddings.json`
+  embedding_file: ~
+  pca_dim: 512
+  # drop the zero [PAD] row (row 0) before training
+  drop_pad_row: true
+
+RQ-VAE:
+  input_dim: 512
+  hidden_dim: [1024, 512]
+  latent_dim: 256
+  num_layers: 8
+  code_book_size: 256
+  dropout: 0.0
+  beta: 0.25
+  epochs: 3000
+  batch_size: 4096
+  optimizer: "AdamW"
+  lr: 0.001
+  weight_decay: 0.0
+
+training:
+  device: "cuda:0"

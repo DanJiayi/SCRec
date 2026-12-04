@@ -40,6 +40,47 @@ bash run.sh
 
 
 ---
+
+## 🧑‍💻 User Semantic ID (optional)
+
+Besides item Semantic IDs, the repo also supports learning **user** Semantic IDs by
+quantizing user behaviour embeddings with the same RQ-VAE toolchain. No LLM
+distillation is involved: each user's purchase history is flattened into one
+sentence of item titles and encoded by a pretrained text encoder.
+
+```bash
+# 0) sanity check on the prompts only (no torch / no model needed)
+python3 preprocess/encode_users.py --category Beauty --dry-run
+
+# 1) + 2) encode histories and train the user RQ-VAE
+bash run_user_sid.sh Beauty
+# or step by step
+python3 preprocess/encode_users.py --category Beauty \
+    --model-path ../sentence-t5-base --max-items 50 --max-chars 2000 --pca-dim 512
+python3 train_rqvae_user_sid.py --category Beauty \
+    --config quantization/rqvae_user_config.yaml
+```
+
+Generated artifacts (per category):
+
+| File | Content |
+| --- | --- |
+| `processed/user_embeddings.json` | `{user_asin: [[vector]]}`, `emb_index=0`, easiest to consume |
+| `processed/user_embeddings.sent_emb` | float32 matrix, row `i` == user id `i` from `id_mapping.json`, row 0 is the zero `[PAD]` row |
+| `processed/user_pca_embeddings_{d}d.npy` | PCA-reduced matrix, same row order |
+| `processed/user_embeddings_meta.json` | model / dims / encoded & missing users |
+| `codebook/codebook-user.json` | `{user_asin: [c1, ..., cL]}` user Semantic IDs |
+| `codebook/codebook-user-stats.json` | collision rate, per-depth codebook utilisation / entropy |
+| `ckpt/{category}/rqvae/rqvae-{category}-user.pth` | RQ-VAE weights |
+
+Hyper-parameters live in `quantization/rqvae_user_config.yaml`. Users have far fewer
+behaviour patterns than items, so `num_layers` defaults to 8 (item SIDs use
+16/32); check `codebook-user-stats.json` – a low `codebook_utilisation` together
+with a high `max_prefix_share` means the user embedding manifold is collapsing
+and the prompt/encoder should be revised.
+
+---
+
 ## 🔧 Plug-and-play Module
 
 We also implement our proposed framework as a light-weight plug-and-play module and evaluate its performance on both TIGER[1] and LIGER[2]. You can reproduce the plug-and-play experiments in the `csa-plug-and-play` directory by following the instructions in:
