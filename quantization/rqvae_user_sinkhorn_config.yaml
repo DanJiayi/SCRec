@@ -1,0 +1,38 @@
+# Config for training a *user* Sinkhorn RQ-VAE (user Semantic ID with Sinkhorn soft
+# uniform assignment + hard capacity fix).
+#
+# Key differences vs. rqvae_user_balanced_config.yaml (greedy version):
+#   - assignment uses Sinkhorn iterations converging to column-sum = N/K
+#   - n_iters / tau are Sinkhorn-specific hyperparameters
+#   - identical code_book_sizes, epochs, batch_size → clean A/B comparison
+#     against the greedy balanced version
+
+dataset:
+  name: "Beauty"
+  type: "AmazonReviews2014"
+  cache_dir: "cache"
+
+data_processing:
+  embedding_file: ~
+  pca_dim: 512
+  drop_pad_row: true
+
+RQ-VAE:
+  input_dim: 512
+  hidden_dim: [1024, 512]
+  latent_dim: 256
+  num_layers: 6
+  code_book_sizes: [32, 64, 128, 128, 256, 256]   # same as greedy version
+  capacity_ratio: 1.2        # hard upper bound in the fix-up pass
+  sinkhorn_iters: 5          # Sinkhorn normalisation rounds
+  sinkhorn_tau: 0.1          # temperature (smaller → nearest-neighbour, larger → uniform)
+  dropout: 0.0
+  beta: 0.25
+  epochs: 3000
+  batch_size: 4096
+  optimizer: "AdamW"
+  lr: 0.001
+  weight_decay: 0.0
+
+training:
+  device: "cuda:0"
