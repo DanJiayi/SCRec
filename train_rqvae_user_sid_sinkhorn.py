@@ -133,8 +133,9 @@ def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shap
       capacity fix-up trims every overloaded code to exactly
       ``cap = ceil(capacity_ratio * N / K)``, so ``max/ideal`` merely echoes a
       hyper-parameter and carries no information about the distribution.
-      What actually describes balance is ``median/ideal`` (-> 1.0 for uniform),
-      ``min/ideal`` (-> 1.0), and ``cv = std/mean`` (-> 0).
+      What actually describes balance is ``median/ideal`` (-> 1.0 for a
+      perfectly uniform allocation) together with ``empty``, the number of
+      codes that received no user at all.
     """
     with open(codebook_path, "r", encoding="utf-8") as f:
         cb = json.load(f)
@@ -142,14 +143,14 @@ def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shap
     all_codes = np.array(list(cb.values()), dtype=np.int64)   # [N, L]
     N = all_codes.shape[0]
 
-    print("\n" + "=" * 88)
+    print("\n" + "=" * 66)
     print(f"  Sinkhorn codebook assignment stats  (N={N} users)")
-    print("=" * 88)
+    print("=" * 66)
     print(
-        f"  {'Layer':<6} {'K':<6} {'ideal':>8} {'max':>7} {'min':>7} {'median':>8} "
-        f"{'max/id':>8} {'med/id':>8} {'min/id':>8} {'cv':>6} {'empty':>6}"
+        f"  {'Layer':<6} {'K':<6} {'ideal':>8} {'max':>7} {'median':>8} "
+        f"{'max/id':>8} {'med/id':>8} {'empty':>6}"
     )
-    print("-" * 88)
+    print("-" * 66)
 
     for layer_idx in range(num_levels):
         K = code_shape[layer_idx]
@@ -158,17 +159,14 @@ def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shap
 
         ideal    = N / K
         c_max    = int(counts.max())
-        c_min    = int(counts.min())
         c_median = float(np.median(counts))
-        c_cv     = float(counts.std() / counts.mean()) if counts.mean() > 0 else 0.0
 
         print(
-            f"  {layer_idx:<6} {K:<6} {ideal:>8.1f} {c_max:>7d} {c_min:>7d} {c_median:>8.1f} "
-            f"{c_max/ideal:>8.3f} {c_median/ideal:>8.3f} {c_min/ideal:>8.3f} "
-            f"{c_cv:>6.3f} {int((counts == 0).sum()):>6d}"
+            f"  {layer_idx:<6} {K:<6} {ideal:>8.1f} {c_max:>7d} {c_median:>8.1f} "
+            f"{c_max/ideal:>8.3f} {c_median/ideal:>8.3f} {int((counts == 0).sum()):>6d}"
         )
 
-    print("=" * 88 + "\n")
+    print("=" * 66 + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -321,24 +319,6 @@ def main():
         f"[STATS] unique SID: {stats['n_unique_sid']}/{stats['n_users']} "
         f"(collision {stats['collision_rate']:.2%})"
     )
-    for layer in stats["layers"]:
-        logging.info(
-            f"[STATS] depth={layer['depth']:<2d}  "
-            f"distinct_prefix={layer['n_distinct_prefix']:<7d}  "
-            f"vocab={layer['vocab_size']:<12d}  "
-            f"usage={layer['codebook_utilisation']:.2%}  "
-            f"entropy={layer['entropy']:.3f}/{layer['max_entropy']:.3f}  "
-            f"max_share={layer['max_prefix_share']:.4f}"
-        )
-    for lay in stats["per_layer"]:
-        logging.info(
-            f"[BALANCE] layer={lay['layer']:<2d} K={lay['k']:<4d} ideal={lay['ideal']:<8.1f} "
-            f"max={lay['max']:<5d} min={lay['min']:<4d} median={lay['median']:<7.1f} "
-            f"median/ideal={lay['median_over_ideal']:.3f} min/ideal={lay['min_over_ideal']:.3f} "
-            f"cv={lay['cv']:.3f} empty={lay['n_empty']} at_cap={lay['n_at_capacity']}"
-        )
-    logging.info(f"[DONE] stats:    {stats_path}")
-    logging.info(f"[DONE] codebook: {codebook_path}")
 
 
 if __name__ == "__main__":
