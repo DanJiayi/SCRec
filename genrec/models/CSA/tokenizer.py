@@ -4,6 +4,7 @@ import os
 import math
 import json
 import numpy as np
+import torch
 from tqdm import tqdm
 from sentence_transformers import SentenceTransformer
 
@@ -41,9 +42,76 @@ class CSATokenizer(AbstractTokenizer):
         self.item2id = dataset.item2id
         self.user2id = dataset.user2id
         self.id2item = dataset.id_mapping['id2item']
+        self.id2user = dataset.id_mapping['id2user']
         self.item2tokens = self._init_tokenizer(dataset)
         self.eos_token = self.n_digit * self.codebook_size + 1
         self.ignored_label = -100
+
+        # ---- user Semantic IDs (optional; from the user RQ-VAE codebook) ----
+        self.user_sid_num_layers = int(config.get('user_sid_num_layers', 6))
+        self.user_sid_codebook_sizes = config.get(
+            'user_sid_codebook_sizes', [32, 64, 128, 128, 256, 256])
+        self.user_sid_offset = [0]
+        for sz in self.user_sid_codebook_sizes:
+            self.user_sid_offset.append(self.user_sid_offset[-1] + int(sz))
+        self.user_id2tokens, self.user_sid_valid = self._load_user_id2tokens(dataset)
+
+    def _load_user_id2tokens(self, dataset: AbstractDataset):
+        """Build user_id -> flat global SID token ids and a validity mask.
+
+        Reads ``user_sid_codebook_path`` (default: the Sinkhorn user codebook
+        under the category's cache dir). Missing users get an all-zero row and
+        ``user_sid_valid[u] = False``; the model masks those rows' global K/V
+        out of attention.
+
+        Returns:
+            (user_id2tokens [n_users, L] LongTensor,
+             user_sid_valid  [n_users]      BoolTensor)
+        """
+        import torch as _torch
+
+        n_users = len(self.id2user)
+        L = self.user_sid_num_layers
+        user_id2tokens = _torch.zeros((n_users, L), dtype=_torch.long)
+        user_sid_valid = _torch.zeros((n_users,), dtype=_torch.bool)
+
+        path = self.config.get('user_sid_codebook_path')
+        if not path:
+            cache_dir = self.config.get('cache_dir', 'cache')
+            category = self.config.get('category', 'Beauty')
+            path = os.path.join(cache_dir, 'AmazonReviews2014', category,
+                                'codebook', 'codebook-user-sinkhorn.json')
+
+        if not os.path.exists(path):
+            self.log(f'[TOKENIZER] User SID codebook not found at {path}; '
+                     f'user tokens disabled (all masked).')
+            return user_id2tokens, user_sid_valid
+
+        self.log(f'[TOKENIZER] Loading user SID codebook from {path}...')
+        with open(path, 'r') as f:
+            user_codes = json.load(f)
+
+        codebook_sizes = self.user_sid_codebook_sizes
+        n_loaded = 0
+        for user_asin, codes in user_codes.items():
+            uid = self.user2id.get(user_asin)
+            if uid is None or uid == 0:
+                continue  # [PAD] row or unknown user
+            if len(codes) != L:
+                self.log(f'[TOKENIZER] User {user_asin} has {len(codes)} SID digits, '
+                         f'expected {L}; skipped.')
+                continue
+            # offset each digit so all digits share one embedding table:
+            # global id = sum_{d<i} size_i + code_i  (codes are 0-based)
+            flat = [int(codes[d]) + self.user_sid_offset[d] for d in range(L)]
+            user_id2tokens[uid] = _torch.LongTensor(flat)
+            user_sid_valid[uid] = True
+            n_loaded += 1
+
+        self.log(f'[TOKENIZER] User SID: loaded {n_loaded}/{n_users - 1} users '
+                 f'({n_users - 1 - n_loaded} masked, L={L}, '
+                 f'codebook_sizes={codebook_sizes})')
+        return user_id2tokens, user_sid_valid
 
     @property
     def n_digit(self):
@@ -378,6 +446,10 @@ class CSATokenizer(AbstractTokenizer):
         """
         max_item_seq_len = self.config['max_item_seq_len']
         item_seq = example['item_seq'][0]
+        # user identity: map raw user string to integer user_id (0 = unknown)
+        raw_user = example.get('user', [None])[0] if 'user' in example else None
+        user_idx = int(self.user2id.get(raw_user, 0)) if raw_user is not None else 0
+
         if split == 'train':
             n_return_examples = max(len(item_seq) - max_item_seq_len, 1)
 
@@ -403,6 +475,7 @@ class CSATokenizer(AbstractTokenizer):
                 'attention_mask': all_attention_mask,
                 'labels': all_labels,
                 'seq_lens': all_seq_lens,
+                'user_idx': [user_idx] * n_return_examples,
             }
         else:
             input_ids, attention_mask, labels, seq_lens = self._tokenize_later_items(
@@ -413,7 +486,8 @@ class CSATokenizer(AbstractTokenizer):
                 'input_ids': [input_ids],
                 'attention_mask': [attention_mask],
                 'labels': [labels[-1:]],
-                'seq_lens': [seq_lens]
+                'seq_lens': [seq_lens],
+                'user_idx': [user_idx],
             }
 
     def tokenize(self, datasets: dict) -> dict:

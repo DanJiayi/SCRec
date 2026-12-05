@@ -14,6 +14,15 @@ def parse_args():
     parser.add_argument('--cache_dir', type=str, default=None, help='Cache directory path')
     # Add support for the text_embedding_dim argument
     parser.add_argument('--text_embedding_dim', type=int, default=None, help='Text embedding dimension for PCA')
+    # MLoRA / User-SID KV switches (override config.yaml when given)
+    def str2bool(v):
+        if isinstance(v, bool):
+            return v
+        return str(v).strip().lower() not in ('false', '0', 'no', 'off', 'none')
+    parser.add_argument('--use_mlora', type=str2bool, default=None,
+                        help='Enable MLoRA crowd-specific adapters (overrides config.yaml)')
+    parser.add_argument('--use_user_kv', type=str2bool, default=None,
+                        help='Enable user-SID global K/V tokens (overrides config.yaml)')
     # Parse epochs explicitly to avoid being missed by parse_command_line_args or affected by override order
     # parser.add_argument('--epochs', type=int, default=None, help='Number of training epochs')
     return parser.parse_known_args()
@@ -30,6 +39,13 @@ if __name__ == '__main__':
     # If text_embedding_dim is specified, add it to the config
     if args.text_embedding_dim:
         command_line_configs['text_embedding_dim'] = args.text_embedding_dim
+
+    # MLoRA / User-SID KV flags: only override when the user passed them
+    # (default None lets config.yaml decide)
+    if args.use_mlora is not None:
+        command_line_configs['use_mlora'] = args.use_mlora
+    if args.use_user_kv is not None:
+        command_line_configs['use_user_kv'] = args.use_user_kv
 
     # # Pass epochs explicitly to guarantee command-line --epochs=N takes effect (highest priority)
     # if args.epochs is not None:

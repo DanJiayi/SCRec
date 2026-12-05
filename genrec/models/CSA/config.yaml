@@ -50,3 +50,25 @@ sent_emb_batch_size: 512
 
 temperature: 0.07
 num_workers: 64
+
+# ── MLoRA / User-SID KV ───────────────────────────────────────────────────────
+# Set both to false to run the original model unchanged.
+use_mlora: false
+use_user_kv: false
+
+# Crowd partitions (must equal the first user SID codebook size, e.g. 32)
+num_crowds: 32
+# K/V heads: MUST equal n_head (4) — standard MHA, identical to the original
+# GPT-2 attention. Setting it lower would enable GQA and change the base
+# structure; the model asserts against this.
+num_kv_heads: 4
+# LoRA adapter rank and scaling
+adapter_rank: 8
+adapter_alpha: 16.0
+# Number of user SID digits / global K/V tokens per user
+n_user_tokens: 6
+# Per-digit codebook sizes of the user Sinkhorn RQ-VAE (must sum correctly)
+user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
+# Path to the user SID JSON codebook produced by train_rqvae_user_sid.py.
+# Leave empty to disable user tokens (all users will be masked).
+user_sid_codebook_path: ~

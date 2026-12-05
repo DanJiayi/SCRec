@@ -132,13 +132,26 @@ def build_user_sentence(titles, max_items: int = 50, max_chars: int = 2000):
     return sentence, truncated
 
 
-def build_all_prompts(user_seqs: dict, item_titles: dict, max_items: int, max_chars: int):
-    """-> (prompts: {user_asin: sentence}, stats: dict)"""
+def build_all_prompts(user_seqs: dict, item_titles: dict, max_items: int, max_chars: int,
+                      history_cut: int = 2):
+    """-> (prompts: {user_asin: sentence}, stats: dict)
+
+    ``history_cut`` drops the *last* N items of every user's full history
+    before building the sentence, so that the val/test targets (the last two
+    interactions under leave-one-out) never leak into the user profile.
+    ``history_cut=0`` restores the old full-history behaviour.
+    """
     prompts = {}
     n_missing_items = 0
     n_empty_users = 0
     n_truncated_users = 0
-    for user, seq in user_seqs.items():
+    n_cut_empty = 0
+    for user, full_seq in user_seqs.items():
+        seq = full_seq[: len(full_seq) - history_cut] if history_cut > 0 else full_seq
+        if len(seq) == 0:
+            # history entirely consumed by the cut (user had <= history_cut items)
+            n_cut_empty += 1
+            continue
         titles = []
         for asin in seq:
             title = item_titles.get(asin)
@@ -160,6 +173,8 @@ def build_all_prompts(user_seqs: dict, item_titles: dict, max_items: int, max_ch
         "n_users_encoded": len(prompts),
         "n_users_empty": n_empty_users,
         "n_users_truncated": n_truncated_users,
+        "n_users_dropped_by_history_cut": n_cut_empty,
+        "history_cut": history_cut,
         "n_items_missing_title": n_missing_items,
         "max_items_per_prompt": max_items,
         "max_chars_per_prompt": max_chars,
@@ -447,6 +462,12 @@ def main():
                         help="cuda / cpu, auto-detect by default")
     parser.add_argument("--pca-dim", type=int, default=512,
                         help="PCA output dim, 0 to disable")
+    parser.add_argument("--history-cut", type=int, default=2,
+                        help="Drop the last N items of every user's history before "
+                             "building the profile sentence (leakage guard for "
+                             "leave-one-out: test/val targets are the last 1-2 "
+                             "interactions). 0 restores the old full-history "
+                             "behaviour")
     parser.add_argument("--limit-users", type=int, default=0,
                         help="Only encode the first N users (debug)")
     parser.add_argument("--dry-run", action="store_true",
@@ -487,8 +508,13 @@ def main():
         user_seqs = dict(list(user_seqs.items())[:args.limit_users])
         print(f"[INFO] --limit-users: keep {len(user_seqs)} users")
 
+    if args.history_cut and args.history_cut > 0:
+        print(f"[INFO] history-cut: dropping last {args.history_cut} items per user "
+              f"(leakage guard for leave-one-out)")
+
     prompts, stats = build_all_prompts(
-        user_seqs, item_titles, args.max_items, args.max_chars)
+        user_seqs, item_titles, args.max_items, args.max_chars,
+        history_cut=args.history_cut)
 
     print("=" * 78)
     print("[STATS]")

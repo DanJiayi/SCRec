@@ -11,7 +11,7 @@ import json
 from genrec.dataset import AbstractDataset
 from genrec.model import AbstractModel
 from genrec.tokenizer import AbstractTokenizer
-#from .rqvae_tokenizer import RQVaeTokenizer
+from .attention import CSAAttention, _as_bool
 
 
 class ResBlock(nn.Module):
@@ -99,6 +99,64 @@ class CSA(AbstractModel):
 
         self.temperature = self.config['temperature']
         self.loss_fct = torch.nn.CrossEntropyLoss(ignore_index=tokenizer.ignored_label)
+
+        # ── MLoRA / User-SID KV ──────────────────────────────────────────
+        self.use_mlora   = _as_bool(config.get('use_mlora',   False))
+        self.use_user_kv = _as_bool(config.get('use_user_kv', False))
+        num_crowds    = int(config.get('num_crowds',    32))
+        # Default: num_kv_heads == n_head -> standard MHA, identical to the
+        # original GPT-2 attention structure (no GQA).
+        num_kv_heads  = int(config.get('num_kv_heads',  config['n_head']))
+        assert num_kv_heads == config['n_head'], (
+            "num_kv_heads != n_head enables GQA, which changes the base "
+            "structure. Set num_kv_heads to n_head (4) to keep parity "
+            "with the original model."
+        )
+        adapter_rank  = int(config.get('adapter_rank',  8))
+        adapter_alpha = float(config.get('adapter_alpha', 16.0))
+        n_user_tokens = int(config.get('n_user_tokens', 6))
+        kv_dim = num_kv_heads * (config['n_embd'] // config['n_head'])
+
+        for blk in self.gpt2.h:
+            blk.attn = CSAAttention(
+                d_model      = config['n_embd'],
+                layer_idx    = self.gpt2.h.index(blk),
+                num_heads    = config['n_head'],
+                use_mlora    = self.use_mlora,
+                use_user_kv  = self.use_user_kv,
+                num_crowds   = num_crowds,
+                adapter_rank = adapter_rank,
+                adapter_alpha= adapter_alpha,
+                n_user_tokens= n_user_tokens,
+                kv_heads     = num_kv_heads,
+                attn_pdrop   = config.get('attn_pdrop', 0.1),
+            )
+
+        # ── User SID embedding + K/V projections ─────────────────────────
+        self.user_id2tokens = None
+        self.user_sid_valid = None
+        if self.use_user_kv and hasattr(tokenizer, 'user_id2tokens'):
+            # Register as buffers so device moves happen automatically
+            self.register_buffer(
+                '_user_id2tokens_buf',
+                tokenizer.user_id2tokens.long(),   # [n_users, n_user_tokens]
+            )
+            self.register_buffer(
+                '_user_sid_valid_buf',
+                tokenizer.user_sid_valid.bool(),   # [n_users]
+            )
+            # Total embedding slots = sum(codebook sizes)
+            cb_sizes = tokenizer.user_sid_codebook_sizes   # list of ints
+            total_slots = sum(cb_sizes)
+            self.user_code_emb = nn.Embedding(
+                total_slots + 1, kv_dim,
+                padding_idx=total_slots,
+            )
+            self.k_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
+            self.v_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
+        else:
+            self._user_id2tokens_buf = None
+            self._user_sid_valid_buf = None
 
         # Add text-modality fusion layer
         text_dim = self.text_embeddings.shape[1]
@@ -427,6 +485,35 @@ class CSA(AbstractModel):
                 f'#Total trainable parameters: {total_params}\n'
 
     def forward(self, batch: dict, return_loss=True) -> torch.Tensor:
+        # ── Crowd index + user K/V ────────────────────────────────────────
+        crowd = None
+        user_kv = None
+        user_kv_valid = None
+
+        if (self.use_mlora or self.use_user_kv) and 'user_idx' in batch:
+            user_idx = batch['user_idx'].long()   # [B]
+
+            if self.use_mlora and self._user_id2tokens_buf is not None:
+                # crowd = first SID digit (values in [0, num_crowds))
+                # user_id2tokens stores FLAT global ids, but digit-0 raw code
+                # == flat id since offset[0]=0.
+                crowd = self._user_id2tokens_buf[user_idx, 0]   # [B]
+
+            if self.use_user_kv and self._user_id2tokens_buf is not None:
+                u_tokens = self._user_id2tokens_buf[user_idx]      # [B, L]
+                u_emb    = self.user_code_emb(u_tokens)             # [B, L, kv_dim]
+                K_u      = self.k_proj_u(u_emb)                     # [B, L, kv_dim]
+                V_u      = self.v_proj_u(u_emb)
+                user_kv  = (K_u, V_u)
+                user_kv_valid = self._user_sid_valid_buf[user_idx]  # [B]
+
+        for blk in self.gpt2.h:
+            blk.attn.set_context(
+                crowd         = crowd,
+                user_kv       = user_kv,
+                user_kv_valid = user_kv_valid,
+            )
+
         # Get ID-modality embeddings
         input_tokens = self.item_id2tokens[batch['input_ids']]
 
