@@ -27,7 +27,7 @@ Degrade rules (parity with the base model):
 """
 
 import math
-from typing import Optional, Tuple
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -153,11 +153,19 @@ class CSAAttention(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,           # [B, T, D]
-        attention_mask: Optional[torch.Tensor],  # [B, T] additive-ready or [B,1,T,T]
         layer_past=None,
+        attention_mask: Optional[torch.Tensor] = None,  # 4D additive [B,1,T,T] (HF) or 2D [B,T]
+        head_mask=None,
+        encoder_hidden_states=None,
+        encoder_attention_mask=None,
         use_cache=False,
         output_attentions=False,
+        **kwargs,
     ):
+        """Signature-compatible with transformers' GPT2Attention so that
+        GPT2Block can call it unchanged. head_mask / cross-attention args are
+        accepted and ignored (this repo never uses them).
+        """
         B, T, D = hidden_states.shape
         device = hidden_states.device
 
@@ -172,14 +180,21 @@ class CSAAttention(nn.Module):
             k = k + self._lora_delta(hidden_states, self.lora_k_A, self.lora_k_B, crowd)
             v = v + self._lora_delta(hidden_states, self.lora_v_A, self.lora_v_B, crowd)
 
-        # ---- split heads ----
+        # ---- split heads (works for any sequence length) ----
         def split(t, n_heads):
-            t = t.view(B, T, n_heads, self.d_head)
-            return t.transpose(1, 2)  # [B, H, T, dh]
+            _, L, _ = t.shape
+            return t.view(B, L, n_heads, self.d_head).transpose(1, 2)  # [B, H, L, dh]
 
         q = split(q, self.num_heads)             # [B, H, T, dh]
         k = split(k, self.num_kv_heads)          # [B, Hkv, T, dh]
         v = split(v, self.num_kv_heads)
+
+        # ---- KV cache (optional; global user K/V is NOT cached) ----
+        if layer_past is not None:
+            k = torch.cat([layer_past[0], k], dim=2)
+            v = torch.cat([layer_past[1], v], dim=2)
+        present = (k, v) if use_cache is True else None
+        T_local = k.shape[2]                    # local key length before globals
 
         # ---- optional global user K/V ----
         has_global = self.use_user_kv and self._user_kv is not None
@@ -188,13 +203,13 @@ class CSAAttention(nn.Module):
             l0 = K_u.shape[1]
             K_u = split(K_u, self.num_kv_heads)  # [B, Hkv, l0, dh]
             V_u = split(V_u, self.num_kv_heads)
-            k = torch.cat([k, K_u], dim=2)      # [B, Hkv, T+l0, dh]
+            k = torch.cat([k, K_u], dim=2)      # [B, Hkv, T_local+l0, dh]
             v = torch.cat([v, V_u], dim=2)
-            S = T + l0
+            S = T_local + l0
         else:
-            S = T
+            S = T_local
 
-        # ---- GQA broadcast: [B, Hkv, S, dh] -> [B, H, S, dh] ----
+        # ---- GQA broadcast: [B, Hkv, S, dh] -> [B, H, S, dh] (no-op for MHA) ----
         if self.groups > 1:
             k = k.repeat_interleave(self.groups, dim=1)
             v = v.repeat_interleave(self.groups, dim=1)
@@ -204,35 +219,38 @@ class CSAAttention(nn.Module):
         scores = torch.matmul(q, k.transpose(-2, -1))  # [B, H, T, S]
 
         # ---- mask construction ----
-        # causal for the first T keys; global positions visible to all Q rows
+        # causal over the T_local local keys (tril handles incremental decoding
+        # too: query i may attend to cached keys 0..T_local - T + i);
+        # global user positions are visible to ALL query rows.
+        causal = torch.tril(
+            torch.ones(T, T_local, dtype=torch.bool, device=device)
+        )                                             # [T, T_local]
         if has_global:
-            causal = torch.ones(T, S, dtype=torch.bool, device=device)
-            causal[:, T:].fill_(True)                     # global block visible
-            future = torch.triu(torch.ones(T, T, dtype=torch.bool, device=device),
-                                diagonal=1)
-            causal[:T, :T] = ~future
-            score_mask = causal.view(1, 1, T, S)
+            glob_visible = torch.ones(T, S - T_local, dtype=torch.bool, device=device)
+            score_mask = torch.cat([causal, glob_visible], dim=-1).view(1, 1, T, S)
         else:
-            score_mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=device)) \
-                .view(1, 1, T, T)
+            score_mask = causal.view(1, 1, T, S)
 
-        # key padding for local positions (attention_mask: [B, T], 1=valid)
+        # key padding: HF passes a 4D additive mask [B,1,T,T_local]; a raw 2D
+        # [B, T_local] mask is also accepted for manual calls.
         if attention_mask is not None:
             if attention_mask.dim() == 4:
-                # GPT-2 style additive mask already [B,1,?,?]; use directly
                 additive = attention_mask
-                if has_global and additive.shape[-1] == T:
-                    pad = torch.zeros(B, 1, 1, S - T, device=device, dtype=additive.dtype)
+                if has_global and additive.shape[-1] == T_local:
+                    pad = torch.zeros(
+                        *additive.shape[:-1], S - T_local,
+                        device=device, dtype=additive.dtype
+                    )                                # [B,1,T, l0]; zeros keep globals unmasked
                     additive = torch.cat([additive, pad], dim=-1)
                 scores = scores + additive
             else:
-                local = attention_mask.to(torch.bool).view(B, 1, 1, T)
+                local = attention_mask.to(torch.bool).view(B, 1, 1, T_local)
                 if has_global:
                     valid = self._user_kv_valid
                     if valid is None:
-                        glob = torch.ones(B, 1, 1, S - T, dtype=torch.bool, device=device)
+                        glob = torch.ones(B, 1, 1, S - T_local, dtype=torch.bool, device=device)
                     else:
-                        glob = valid.view(B, 1, 1, 1).expand(B, 1, 1, S - T)
+                        glob = valid.view(B, 1, 1, 1).expand(B, 1, 1, S - T_local)
                     key_ok = torch.cat([local, glob], dim=-1)  # [B,1,1,S]
                 else:
                     key_ok = local
@@ -246,6 +264,8 @@ class CSAAttention(nn.Module):
         out = out.transpose(1, 2).reshape(B, T, D)
         out = self.out_proj(out)
 
+        # GPT2Attention convention: (attn_output, present[, attentions])
+        outputs = (out, present)
         if output_attentions:
-            return (out, attn)
-        return (out,)
+            outputs = outputs + (attn,)
+        return outputs
