@@ -117,10 +117,10 @@ class CSA(AbstractModel):
         n_user_tokens = int(config.get('n_user_tokens', 6))
         kv_dim = num_kv_heads * (config['n_embd'] // config['n_head'])
 
-        for blk in self.gpt2.h:
+        for layer_idx, blk in enumerate(self.gpt2.h):
             blk.attn = CSAAttention(
                 d_model      = config['n_embd'],
-                layer_idx    = self.gpt2.h.index(blk),
+                layer_idx    = layer_idx,
                 num_heads    = config['n_head'],
                 use_mlora    = self.use_mlora,
                 use_user_kv  = self.use_user_kv,
