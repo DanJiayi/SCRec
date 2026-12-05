@@ -25,6 +25,7 @@ Example
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 from datetime import datetime
@@ -123,31 +124,91 @@ def _entropy(counts: np.ndarray) -> float:
     return float(-(p * np.log(p)).sum())
 
 
-def compute_code_stats(user_ids, codes: np.ndarray, code_book_size: int) -> dict:
+def compute_code_stats(user_ids, codes: np.ndarray, code_shape, capacity_ratio: float = 1.2) -> dict:
+    """Prefix-level (SID) statistics + per-layer codebook occupancy.
+
+    FIX (vs. the previous version): ``codebook_utilisation`` used to be divided
+    by ``max(code_shape)``, which produced meaningless >100% values for every
+    depth beyond the first one.  It is now::
+
+        n_distinct_prefix / vocab_size(depth),  vocab_size(depth) = prod(code_shape[:depth])
+
+    Additionally, ``per_layer`` reports the occupancy of *each* codebook
+    (computed from ``codes[:, i]``) with the metrics that actually describe
+    balance: ``max/median/min_over_ideal`` and the coefficient of variation.
+    ``max_over_ideal`` alone is NOT informative -- it just echoes
+    ``capacity_ratio`` whenever the capacity fix-up binds.
+    """
     n, n_layers = codes.shape
+    if isinstance(code_shape, int):
+        code_shape = [int(code_shape)] * n_layers
+    code_shape = [int(k) for k in code_shape]
+    if len(code_shape) != n_layers:
+        raise ValueError(f"code_shape={code_shape} incompatible with codes.shape={codes.shape}")
+
     joined = ["-".join(map(str, row)) for row in codes]
     unique = len(set(joined))
 
+    # ---------------- prefix-level statistics (cumulative vocabulary) ----------------
     layers = []
+    vocab_size = 1
     for depth in range(1, n_layers + 1):
+        vocab_size *= code_shape[depth - 1]
         prefixes = ["-".join(map(str, row[:depth])) for row in codes]
         values, counts = np.unique(prefixes, return_counts=True)
         layers.append({
             "depth": depth,
+            "k": code_shape[depth - 1],
+            "vocab_size": int(vocab_size),
             "n_distinct_prefix": int(len(values)),
-            "n_distinct_ratio": float(len(values) / n),
-            "codebook_utilisation": float(len(values) / code_book_size),
+            "n_distinct_ratio": round(float(len(values) / n), 6),
+            # distinct prefixes / theoretical prefix space at this depth
+            "codebook_utilisation": round(float(len(values) / vocab_size), 6),
+            # distinct prefixes / this layer's own codebook size
+            "layer_utilisation": round(float(len(values) / code_shape[depth - 1]), 6),
             "entropy": round(_entropy(counts), 4),
+            "max_entropy": round(float(math.log(len(values))), 4) if len(values) > 1 else 0.0,
             "max_prefix_share": round(float(counts.max() / n), 4),
+        })
+
+    # ---------------- per-layer code occupancy (balancing diagnostics) -------------
+    # Derived from codes[:, i] so it describes codebook i itself, not the
+    # cumulative prefix distribution above.
+    per_layer = []
+    for i in range(n_layers):
+        k = code_shape[i]
+        counts = np.bincount(codes[:, i], minlength=k)
+        ideal = n / k
+        cap = math.ceil(capacity_ratio * ideal)
+        per_layer.append({
+            "layer": i,
+            "k": k,
+            "ideal": round(float(ideal), 4),
+            "capacity": int(cap),
+            "capacity_over_ideal": round(float(cap / ideal), 4),
+            "max": int(counts.max()),
+            "min": int(counts.min()),
+            "median": float(np.median(counts)),
+            "mean": round(float(counts.mean()), 4),
+            "std": round(float(counts.std()), 4),
+            # the metrics that actually describe balance
+            "max_over_ideal": round(float(counts.max() / ideal), 4),
+            "median_over_ideal": round(float(np.median(counts) / ideal), 4),
+            "min_over_ideal": round(float(counts.min() / ideal), 4),
+            "cv": round(float(counts.std() / counts.mean()), 4),
+            "n_empty": int((counts == 0).sum()),
+            "n_at_capacity": int((counts >= cap).sum()),
         })
 
     return {
         "n_users": int(n),
         "n_layers": int(n_layers),
-        "code_book_size": int(code_book_size),
+        "code_shape": code_shape,
+        "capacity_ratio": float(capacity_ratio),
         "n_unique_sid": int(unique),
         "collision_rate": round(float((n - unique) / n), 6),
         "layers": layers,
+        "per_layer": per_layer,
     }
 
 
@@ -273,8 +334,16 @@ def main():
     for layer in stats["layers"]:
         logging.info(
             f"[STATS] depth={layer['depth']:<2d} distinct_prefix={layer['n_distinct_prefix']:<6d} "
-            f"codebook_utilisation={layer['codebook_utilisation']:.2%} "
-            f"entropy={layer['entropy']:.3f} max_share={layer['max_prefix_share']:.3f}"
+            f"usage={layer['codebook_utilisation']:.1%} "
+            f"entropy={layer['entropy']:.3f}/{layer['max_entropy']:.3f} "
+            f"max_share={layer['max_prefix_share']:.3f}"
+        )
+    for lay in stats["per_layer"]:
+        logging.info(
+            f"[BALANCE] layer={lay['layer']:<2d} K={lay['k']:<4d} ideal={lay['ideal']:<8.1f} "
+            f"max={lay['max']:<5d} min={lay['min']:<5d} median={lay['median']:<7.1f} "
+            f"median/ideal={lay['median_over_ideal']:.3f} min/ideal={lay['min_over_ideal']:.3f} "
+            f"cv={lay['cv']:.3f} empty={lay['n_empty']} at_cap={lay['n_at_capacity']}"
         )
     logging.info(f"[DONE] stats: {stats_path}")
     logging.info(f"[DONE] codebook: {codebook_path}")

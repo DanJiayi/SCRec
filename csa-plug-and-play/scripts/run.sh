@@ -1,4 +1,9 @@
-#--------------------------------liger+csa--------------------------------
+# NOTE: method.csa_contrastive_alpha / csa_manifold_beta / csa_manifold_c were
+# removed together with the InfoNCE contrastive and hyperbolic manifold losses.
+# `+use_csa=True` is still accepted but is now a no-op: the CSA module is no
+# longer instantiated, so `_csa` runs are identical to their plain counterparts.
+
+#--------------------------------liger--------------------------------
 python run.py \
     dataset=amazon \
     dataset.name=Beauty \
@@ -8,11 +13,7 @@ python run.py \
     device_id=0 \
     method=setting \
     test_method=liger \
-    method.csa_contrastive_alpha=0.2 \
-    method.csa_manifold_beta=0.2 \
-    method.csa_manifold_c=0.5 \
-    experiment_id="liger_Beauty_csa" \
-    +use_csa=True
+    experiment_id="liger_Beauty"
 
 python run.py \
     dataset=amazon \
@@ -23,11 +24,7 @@ python run.py \
     device_id=0 \
     method=setting \
     test_method=liger \
-    method.csa_contrastive_alpha=0.5 \
-    method.csa_manifold_beta=0.5 \
-    method.csa_manifold_c=0.5 \
-    experiment_id="liger_Sports_and_Outdoors_csa" \
-    +use_csa=True
+    experiment_id="liger_Sports_and_Outdoors"
 
 python run.py \
     dataset=amazon \
@@ -38,10 +35,9 @@ python run.py \
     device_id=0 \
     method=setting \
     test_method=liger \
-    experiment_id="liger_Toys_and_Games_csa" \
-    +use_csa=True
+    experiment_id="liger_Toys_and_Games"
 
-#--------------------------------tiger+csa--------------------------------
+#--------------------------------tiger--------------------------------
 
 python run.py \
     dataset=amazon \
@@ -52,11 +48,7 @@ python run.py \
     device_id=0 \
     method=base \
     test_method=tiger \
-    method.csa_contrastive_alpha=0.2 \
-    method.csa_manifold_beta=0.2 \
-    method.csa_manifold_c=0.5 \
-    experiment_id="tiger_Beauty_csa" \
-    +use_csa=True
+    experiment_id="tiger_Beauty"
 
 python run.py \
     dataset=amazon \
@@ -67,11 +59,7 @@ python run.py \
     device_id=0 \
     method=base \
     test_method=tiger \
-    method.csa_contrastive_alpha=0.5 \
-    method.csa_manifold_beta=0.5 \
-    method.csa_manifold_c=0.5 \
-    experiment_id="tiger_Sports_and_Outdoors_csa" \
-    +use_csa=True
+    experiment_id="tiger_Sports_and_Outdoors"
 
 python run.py \
     dataset=amazon \
@@ -82,8 +70,4 @@ python run.py \
     device_id=0 \
     method=base \
     test_method=tiger \
-    method.csa_contrastive_alpha=0.5 \
-    method.csa_manifold_beta=0.2 \
-    method.csa_manifold_c=0.5 \
-    experiment_id="tiger_Toys_and_Games_csa" \
-    +use_csa=True
+    experiment_id="tiger_Toys_and_Games"

@@ -4,10 +4,7 @@ CUDA_VISIBLE_DEVICES=0 python main.py \
     --category=Beauty \
     --lr=0.01 \
     --temperature=0.03 \
-    --n_codebook=32 \
-    --contrastive_alpha=0.5 \
-    --manifold_beta=0.2 \
-    --manifold_c=0.5
+    --n_codebook=32
 
 CUDA_VISIBLE_DEVICES=0 python main.py \
     --model=CSA \
@@ -15,9 +12,6 @@ CUDA_VISIBLE_DEVICES=0 python main.py \
     --lr=0.01 \
     --temperature=0.03 \
     --n_codebook=16 \
-    --contrastive_alpha=0.5 \
-    --manifold_beta=0.2 \
-    --manifold_c=1 \
     --code_weight_tau=2.0
 
 CUDA_VISIBLE_DEVICES=0 python main.py \
@@ -26,20 +20,16 @@ CUDA_VISIBLE_DEVICES=0 python main.py \
     --lr=0.01 \
     --temperature=0.03 \
     --n_codebook=16 \
-    --contrastive_alpha=0.5 \
-    --manifold_beta=1 \
-    --manifold_c=1 \
     --code_weight_tau=2.0
 
 
 
+# Deprecated: --contrastive_alpha / --manifold_beta / --manifold_c were removed
+# together with the two alignment losses.
 # CUDA_VISIBLE_DEVICES=0 python main.py \
 #     --model=CSA \
 #     --category=Toys_and_Games \
 #     --lr=0.01 \
 #     --temperature=0.03 \
 #     --n_codebook=16 \
-#     --contrastive_alpha=0.2 \
-#     --manifold_beta=1 \
-#     --manifold_c=0.2 \
 #     --code_weight_tau=2.0

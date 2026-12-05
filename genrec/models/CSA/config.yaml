@@ -15,12 +15,7 @@ attn_pdrop: 0.5
 layer_norm_epsilon: 1e-12
 initializer_range: 0.02
 
-#loss weights
-alpha: 1
-contrastive_alpha: 0.1
-contrastive_tau: 0.1
-manifold_beta: 0.2
-manifold_c: 0.5 #1.0
+# Code aggregation temperature (annealed from this value to 1.0 over the first 10 epochs)
 code_weight_tau: 1.0
 
 # Semantic ID configs

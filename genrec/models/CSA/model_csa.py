@@ -112,20 +112,6 @@ class CSA(AbstractModel):
         # gate network: g = sigmoid(W_g [e_cf ; e_sem])
         self.gate = nn.Linear(config['n_embd'] * 2, config['n_embd'])
 
-        self.contrastive_alpha = self.config.get("contrastive_alpha", 0.1)
-        self.contrastive_tau = self.config.get("contrastive_tau", 0.1)
-
-        self.q_net = nn.Sequential(
-        nn.Linear(self.config['n_embd'], self.config['n_embd']),
-        nn.ReLU(),
-        nn.Linear(self.config['n_embd'], self.config['n_embd'])
-        )
-        self.alpha = self.config.get("alpha", 1)
-        self.manifold_beta = self.config.get("manifold_beta", 0.2)
-        self.manifold_c = self.config.get("manifold_c", 1.0)
-        self.proj_phi = nn.Linear(self.config['n_embd'], self.config['n_embd'])
-        self.proj_psi = nn.Linear(self.config['n_embd'], self.config['n_embd'])
-
         self.current_epoch = 1
 
     def set_epoch(self, epoch: int):
@@ -289,7 +275,7 @@ class CSA(AbstractModel):
         # e_mix = g ⊙ e_cf + (1-g) ⊙ e_sem
         fused_embeddings = g * id_embeddings + (1 - g) * e_sem
         # fused_embeddings = self.modality_fusion(fused_embeddings)
-        return fused_embeddings, e_sem
+        return fused_embeddings
     
     def benchmark_fusion_performance(self, batch_size=32, seq_len=50, num_runs=100):
         import time
@@ -476,8 +462,8 @@ class CSA(AbstractModel):
         # Apply position-specific code weights to codebook embeddings
         id_embeddings = (v_all * weights[..., :, None]).sum(dim=-2)
         
-        # Fuse ID and text modalities
-        fused_embeddings, e_sem = self._fuse_text_modality(id_embeddings, batch)
+        # Fuse ID and text modalities (gated fusion)
+        fused_embeddings = self._fuse_text_modality(id_embeddings, batch)
 
         # Do not use other modalities
         # fused_embeddings = id_embeddings
@@ -508,68 +494,7 @@ class CSA(AbstractModel):
             base_loss = torch.mean(torch.stack(losses))
             outputs.loss = base_loss
 
-            # flatten B,S
-            B, S, D = id_embeddings.shape
-            e_cf_flat = id_embeddings.reshape(-1, D)
-
-            # e_sem_detach = e_sem.detach()
-            # e_sem_flat = e_sem_detach.reshape(-1, D)
-            # # q(e_cf)
-            # q_cf = self.q_net(e_cf_flat)
-            # mi_term = F.mse_loss(q_cf, e_sem_flat, reduction="mean")
-            # # q_cf = F.normalize(q_cf, dim=-1)
-            # # e_sem_flat = F.normalize(e_sem_flat, dim=-1)
-            # # # MI surrogate (mean cosine similarity)
-            # # mi_term = -torch.mean(torch.sum(q_cf * e_sem_flat, dim=-1))
-            
-            # outputs.loss = base_loss + self.alpha * mi_term
-            # outputs.align_loss = self.alpha * mi_term
-
-
-            # ================= InfoNCE contrastive loss =================
-            e_cf_flat = F.normalize(e_cf_flat, dim=-1)
-            e_sem_flat = e_sem.reshape(-1, D)
-            e_sem_flat = F.normalize(e_sem_flat, dim=-1)
-
-            # similarity matrix: (N, N)
-            logits = torch.matmul(e_cf_flat, e_sem_flat.T) / self.contrastive_tau
-            # positives are diagonal
-            labels = torch.arange(logits.size(0), device=logits.device)
-
-            contrastive_loss = F.cross_entropy(logits, labels)
-
-            # total loss
-            outputs.loss += self.contrastive_alpha * contrastive_loss
-            outputs.align_loss = self.contrastive_alpha * contrastive_loss
-
-            # -------------------- Hyperbolic manifold alignment loss --------------------
-            # Compute hyperbolic mappings
-            z_hyp = self.proj_phi(id_embeddings.view(-1, D))
-            z_hyp = self.hyp_map(z_hyp, self.manifold_c)          # φ(w_c)
-            e_hyp = self.proj_psi(e_sem.view(-1, D)) # fused_embeddings.view(-1, D)
-            e_hyp = self.hyp_map(e_hyp, self.manifold_c)   # ψ(e_hyp)
-
-            diff_sq = torch.sum((z_hyp - e_hyp) ** 2, dim=-1)
-            # Squared norms
-            z_norm_sq = torch.clamp(self.manifold_c**2 - torch.sum(z_hyp ** 2, dim=-1), min=1e-6)
-            e_norm_sq = torch.clamp(self.manifold_c**2 - torch.sum(e_hyp ** 2, dim=-1), min=1e-6)
-            # Hyperbolic geodesic distance
-            arg = 1 + 2 * (self.manifold_c ** 2) * diff_sq / (z_norm_sq * e_norm_sq)
-            manifold_dist = torch.acosh(torch.clamp(arg, min=1 + 1e-5))  # Avoid numerical instability
-
-            manifold_loss = torch.mean(manifold_dist)
-
-            # Loss coefficient (you can add manifold_alpha: 0.05 in config.yaml)
-            outputs.loss += self.manifold_beta * manifold_loss
-            outputs.manifold_loss = self.manifold_beta * manifold_loss
-
         return outputs
-
-    @staticmethod
-    def hyp_map(x, c):
-        norm = torch.norm(x, p=2, dim=-1, keepdim=True) + 1e-6
-        scale = c * torch.tanh(norm / (2 * c)) / norm
-        return scale * x
 
     def generate(self, batch, n_return_sequences=1):
         outputs = self.forward(batch, return_loss=False)

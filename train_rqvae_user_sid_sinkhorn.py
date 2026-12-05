@@ -103,7 +103,7 @@ def train_sinkhorn_rqvae(model: SinkhornRQVAE, x: np.ndarray, device, config: di
     train_loader = DataLoader(TensorDataset(x_train), batch_size=batch_size, shuffle=True)
     val_loader   = DataLoader(TensorDataset(x_val),   batch_size=batch_size, shuffle=False)
 
-    n_eval_interval = 100
+    n_eval_interval = 20
     for epoch in tqdm(range(num_epochs), desc="Training Sinkhorn RQ-VAE"):
         _train_epoch(model, train_loader, optimizer, beta, flag_eval=False)
 
@@ -111,9 +111,11 @@ def train_sinkhorn_rqvae(model: SinkhornRQVAE, x: np.ndarray, device, config: di
             val_loss, val_rec, val_commit = _train_epoch(
                 model, val_loader, None, beta, flag_eval=True
             )
+            # rec is an *absolute* MSE -- log in e-notation, otherwise 1e-4-scale
+            # values all round to the same digit and become undecidable
             logging.info(
-                f"[VAL] epoch={epoch+1}  loss={val_loss:.4f}  "
-                f"rec={val_rec:.4f}  commit={val_commit:.4f}"
+                f"[VAL] epoch={epoch+1}  loss={val_loss:.3e}  "
+                f"rec={val_rec:.3e}  commit={val_commit:.3e}"
             )
 
     logging.info("[TRAINING] Training complete.")
@@ -124,35 +126,49 @@ def train_sinkhorn_rqvae(model: SinkhornRQVAE, x: np.ndarray, device, config: di
 # ---------------------------------------------------------------------------
 
 def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shape: list):
-    """Read the codebook JSON and print max/min/median assigned count per layer."""
+    """Read the codebook JSON and print the per-layer occupancy table.
+
+    NOTE ON METRICS (why ``max/ideal`` is NOT the balancing metric):
+      ``max/ideal`` saturates at ``capacity_ratio`` by construction -- the
+      capacity fix-up trims every overloaded code to exactly
+      ``cap = ceil(capacity_ratio * N / K)``, so ``max/ideal`` merely echoes a
+      hyper-parameter and carries no information about the distribution.
+      What actually describes balance is ``median/ideal`` (-> 1.0 for uniform),
+      ``min/ideal`` (-> 1.0), and ``cv = std/mean`` (-> 0).
+    """
     with open(codebook_path, "r", encoding="utf-8") as f:
         cb = json.load(f)
 
     all_codes = np.array(list(cb.values()), dtype=np.int64)   # [N, L]
     N = all_codes.shape[0]
 
-    print("\n" + "=" * 60)
+    print("\n" + "=" * 88)
     print(f"  Sinkhorn codebook assignment stats  (N={N} users)")
-    print("=" * 60)
-    print(f"  {'Layer':<6} {'K':<6} {'ideal N/K':>10} {'max':>8} {'min':>8} {'median':>10} {'max/ideal':>10}")
-    print("-" * 60)
+    print("=" * 88)
+    print(
+        f"  {'Layer':<6} {'K':<6} {'ideal':>8} {'max':>7} {'min':>7} {'median':>8} "
+        f"{'max/id':>8} {'med/id':>8} {'min/id':>8} {'cv':>6} {'empty':>6}"
+    )
+    print("-" * 88)
 
     for layer_idx in range(num_levels):
         K = code_shape[layer_idx]
         col = all_codes[:, layer_idx]
         counts = np.bincount(col, minlength=K)
 
-        ideal = N / K
+        ideal    = N / K
         c_max    = int(counts.max())
         c_min    = int(counts.min())
         c_median = float(np.median(counts))
-        ratio    = c_max / ideal if ideal > 0 else float("inf")
+        c_cv     = float(counts.std() / counts.mean()) if counts.mean() > 0 else 0.0
 
         print(
-            f"  {layer_idx:<6} {K:<6} {ideal:>10.1f} {c_max:>8} {c_min:>8} {c_median:>10.1f} {ratio:>10.3f}"
+            f"  {layer_idx:<6} {K:<6} {ideal:>8.1f} {c_max:>7d} {c_min:>7d} {c_median:>8.1f} "
+            f"{c_max/ideal:>8.3f} {c_median/ideal:>8.3f} {c_min/ideal:>8.3f} "
+            f"{c_cv:>6.3f} {int((counts == 0).sum()):>6d}"
         )
 
-    print("=" * 60 + "\n")
+    print("=" * 88 + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +301,7 @@ def main():
     with open(codebook_path, "r", encoding="utf-8") as f:
         cb_dict = json.load(f)
     codes_np = np.array([cb_dict[u] for u in user_ids], dtype=np.int64)
-    stats = compute_code_stats(user_ids, codes_np, max(code_shape))
+    stats = compute_code_stats(user_ids, codes_np, code_shape, capacity_ratio)
     stats.update({
         "category": category,
         "input": str(input_path),
@@ -308,10 +324,18 @@ def main():
     for layer in stats["layers"]:
         logging.info(
             f"[STATS] depth={layer['depth']:<2d}  "
-            f"distinct_prefix={layer['n_distinct_prefix']:<6d}  "
-            f"codebook_utilisation={layer['codebook_utilisation']:.2%}  "
-            f"entropy={layer['entropy']:.3f}  "
-            f"max_share={layer['max_prefix_share']:.3f}"
+            f"distinct_prefix={layer['n_distinct_prefix']:<7d}  "
+            f"vocab={layer['vocab_size']:<12d}  "
+            f"usage={layer['codebook_utilisation']:.2%}  "
+            f"entropy={layer['entropy']:.3f}/{layer['max_entropy']:.3f}  "
+            f"max_share={layer['max_prefix_share']:.4f}"
+        )
+    for lay in stats["per_layer"]:
+        logging.info(
+            f"[BALANCE] layer={lay['layer']:<2d} K={lay['k']:<4d} ideal={lay['ideal']:<8.1f} "
+            f"max={lay['max']:<5d} min={lay['min']:<4d} median={lay['median']:<7.1f} "
+            f"median/ideal={lay['median_over_ideal']:.3f} min/ideal={lay['min_over_ideal']:.3f} "
+            f"cv={lay['cv']:.3f} empty={lay['n_empty']} at_cap={lay['n_at_capacity']}"
         )
     logging.info(f"[DONE] stats:    {stats_path}")
     logging.info(f"[DONE] codebook: {codebook_path}")
