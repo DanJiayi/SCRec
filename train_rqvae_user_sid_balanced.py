@@ -150,6 +150,8 @@ def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shap
     )
     print("-" * 66)
 
+    empty_report = []   # [(layer_idx, K, [code ids with 0 users])]
+
     for layer_idx in range(num_levels):
         K = code_shape[layer_idx]
         col = all_codes[:, layer_idx]
@@ -158,13 +160,27 @@ def print_layer_assignment_stats(codebook_path: Path, num_levels: int, code_shap
         ideal    = N / K
         c_max    = int(counts.max())
         c_median = float(np.median(counts))
+        empty_idxs = np.flatnonzero(counts == 0)
+        if empty_idxs.size:
+            empty_report.append((layer_idx, K, empty_idxs.tolist()))
 
         print(
             f"  {layer_idx:<6} {K:<6} {ideal:>8.1f} {c_max:>7d} {c_median:>8.1f} "
-            f"{c_max/ideal:>8.3f} {c_median/ideal:>8.3f} {int((counts == 0).sum()):>6d}"
+            f"{c_max/ideal:>8.3f} {c_median/ideal:>8.3f} {empty_idxs.size:>6d}"
         )
 
-    print("=" * 66 + "\n")
+    print("=" * 66)
+
+    # ---- empty codes (codes that received no user at all) ----
+    if empty_report:
+        print("  Empty codes   (code id -> 0 assigned users):")
+        for layer_idx, K, idxs in empty_report:
+            shown = idxs if len(idxs) <= 24 else idxs[:24]
+            tail = "" if len(idxs) <= 24 else f" ... (+{len(idxs) - 24} more)"
+            print(f"    layer {layer_idx}  K={K}  {len(idxs)}/{K} empty: {shown}{tail}")
+        print()
+    else:
+        print("  Empty codes: none -- every code of every layer has >= 1 user.\n")
 
 
 # ---------------------------------------------------------------------------

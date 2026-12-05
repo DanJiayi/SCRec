@@ -24,7 +24,7 @@ RQ-VAE:
   num_layers: 6
   code_book_sizes: [32, 64, 128, 128, 256, 256]   # same as greedy version
   capacity_ratio: 1.2        # hard upper bound in the fix-up pass
-  sinkhorn_iters: 20         # Sinkhorn normalisation rounds
+  sinkhorn_iters: 10         # Sinkhorn normalisation rounds
   sinkhorn_tau: 0.1          # temperature (smaller → nearest-neighbour, larger → uniform)
   dropout: 0.0
   beta: 0.25
