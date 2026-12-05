@@ -1,0 +1,36 @@
+# Config for training a *user* Balanced RQ-VAE (user Semantic ID with capacity-constrained assignment).
+#
+# Key differences vs. rqvae_user_config.yaml:
+#   - code_book_sizes is a list [32, 64, 128, 128, 256, 256] (heterogeneous per-layer codebooks)
+#   - capacity_ratio: 1.2  → each code gets at most ceil(1.2 * N / K) samples
+#   - Layer 0 (K=32) is used as the MLoRA crowd key downstream
+#
+# To switch dataset: change `dataset.name` or pass `--category` on the CLI.
+
+dataset:
+  name: "Beauty"
+  type: "AmazonReviews2014"
+  cache_dir: "cache"
+
+data_processing:
+  embedding_file: ~          # auto-detected: prefer user_pca_embeddings_{pca_dim}d.npy
+  pca_dim: 512
+  drop_pad_row: true         # drop zero [PAD] row 0 before training
+
+RQ-VAE:
+  input_dim: 512             # informational; real dim inferred from embedding matrix
+  hidden_dim: [1024, 512]
+  latent_dim: 256
+  num_layers: 6
+  code_book_sizes: [32, 64, 128, 128, 256, 256]   # heterogeneous per-layer
+  capacity_ratio: 1.2        # max assigned per code = ceil(1.2 * N / K)
+  dropout: 0.0
+  beta: 0.25
+  epochs: 3000
+  batch_size: 4096
+  optimizer: "AdamW"
+  lr: 0.001
+  weight_decay: 0.0
+
+training:
+  device: "cuda:0"
