@@ -101,8 +101,8 @@ class CSA(AbstractModel):
         self.loss_fct = torch.nn.CrossEntropyLoss(ignore_index=tokenizer.ignored_label)
 
         # ── MLoRA / User-SID KV ──────────────────────────────────────────
-        self.use_mlora   = _as_bool(config.get('use_mlora',   False))
-        self.use_user_kv = _as_bool(config.get('use_user_kv', False))
+        self.use_mlora   = _as_bool(config.get('use_mlora',   True))
+        self.use_user_kv = _as_bool(config.get('use_user_kv', True))
         num_crowds    = int(config.get('num_crowds',    32))
         # Default: num_kv_heads == n_head -> standard MHA, identical to the
         # original GPT-2 attention structure (no GQA).

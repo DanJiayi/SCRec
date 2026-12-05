@@ -52,9 +52,10 @@ temperature: 0.07
 num_workers: 64
 
 # ── MLoRA / User-SID KV ───────────────────────────────────────────────────────
-# Set both to false to run the original model unchanged.
-use_mlora: false
-use_user_kv: false
+# Both features are enabled by default. Pass --use_mlora false / --use_user_kv
+# false on the command line to disable either one (ablation).
+use_mlora: true
+use_user_kv: true
 
 # Crowd partitions (must equal the first user SID codebook size, e.g. 32)
 num_crowds: 32
