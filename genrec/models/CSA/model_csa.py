@@ -7,6 +7,8 @@ from transformers import GPT2Config, GPT2Model
 import numpy as np
 import os
 import json
+import glob
+import math
 
 from genrec.dataset import AbstractDataset
 from genrec.model import AbstractModel
@@ -135,7 +137,9 @@ class CSA(AbstractModel):
         # ── User SID embedding + K/V projections ─────────────────────────
         self.user_id2tokens = None
         self.user_sid_valid = None
-        if self.use_user_kv and hasattr(tokenizer, 'user_id2tokens'):
+        # NOTE: the user SID buffers must NOT depend on `use_user_kv`, otherwise
+        # disabling the K/V injection also kills the crowd-cluster pos_ids.
+        if hasattr(tokenizer, 'user_id2tokens'):
             # Register as buffers so device moves happen automatically
             self.register_buffer(
                 '_user_id2tokens_buf',
@@ -145,9 +149,35 @@ class CSA(AbstractModel):
                 '_user_sid_valid_buf',
                 tokenizer.user_sid_valid.bool(),   # [n_users]
             )
+        else:
+            self._user_id2tokens_buf = None
+            self._user_sid_valid_buf = None
+
+        # ── Learnable crowd soft-clustering (v5) ──────────────────────────
+        # user vector -> q (128d) -> q @ K^T -> softmax -> w -> w @ V -> d (128d)
+        # -> 2*sigmoid(Linear(d)) multiplies the last hidden layer (PEPNet/EPNet gate)
+        self.use_crowd_cluster = _as_bool(config.get('use_crowd_cluster', True))
+        self.n_crowd_protos     = int(config.get('n_crowd_protos', 128))
+        self.d_crowd            = int(config.get('d_crowd', 128))
+        self.crowd_bal_weight   = float(config.get('crowd_bal_weight', 0.01))
+        self.crowd_orth_weight  = float(config.get('crowd_orth_weight', 0.1))
+        self.crowd_info_weight  = float(config.get('crowd_info_weight', 0.03))
+        self.crowd_bal_ema      = float(config.get('crowd_bal_ema', 0.99))
+        self.crowd_orth_margin  = float(config.get('crowd_orth_margin', 0.1))
+        self.crowd_info_tau     = float(config.get('crowd_info_tau', 0.2))
+        self.crowd_warmup_steps = int(config.get('crowd_warmup_steps', 1000))
+
+        # Load user vectors first: both the crowd query projection *and* the
+        # SID-embedding fallback depend on whether the file exists.
+        self._user_vecs = self._load_user_vectors() if self.use_crowd_cluster else None
+        self._user_vecs_loaded = True
+        self._user_vecs_cache = {}
+        need_sid_emb = self.use_user_kv or (
+            self.use_crowd_cluster and self._user_vecs is None)
+
+        if need_sid_emb and hasattr(tokenizer, 'user_id2tokens'):
             # Total embedding slots = sum(codebook sizes)
-            cb_sizes = tokenizer.user_sid_codebook_sizes   # list of ints
-            total_slots = sum(cb_sizes)
+            total_slots = sum(tokenizer.user_sid_codebook_sizes)   # list of ints
             self.user_code_emb = nn.Embedding(
                 total_slots + 1, kv_dim,
                 padding_idx=total_slots,
@@ -155,8 +185,38 @@ class CSA(AbstractModel):
             self.k_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
             self.v_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
         else:
-            self._user_id2tokens_buf = None
-            self._user_sid_valid_buf = None
+            self.user_code_emb = None
+            self.k_proj_u = None
+            self.v_proj_u = None
+
+        if self.use_crowd_cluster:
+            # The query projection input dim follows the actual user-vector
+            # width (e.g. 512-d PCA), which differs from n_embd (448).
+            user_vec_dim = (int(self._user_vecs.shape[1])
+                            if self._user_vecs is not None else kv_dim)
+            self.user_vec_dim_detected = user_vec_dim
+
+            self.crowd_q_proj = nn.Linear(user_vec_dim, self.d_crowd, bias=False)
+            # Both matrices are fully learnable; neither is normalised in place.
+            # Init std = 1/sqrt(d) keeps the initial assignment moderately
+            # spread out instead of near-uniform (which would learn very slowly).
+            k_init = 1.0 / math.sqrt(self.d_crowd)
+            self.crowd_K = nn.Parameter(
+                torch.randn(self.n_crowd_protos, self.d_crowd) * k_init)
+            self.crowd_V = nn.Parameter(
+                torch.randn(self.n_crowd_protos, self.d_crowd) * k_init)
+            # d_crowd -> n_embd projection, then 2*sigmoid so gate starts at ~1.0
+            self.crowd_gate_proj = nn.Linear(self.d_crowd, config['n_embd'])
+            nn.init.zeros_(self.crowd_gate_proj.weight)
+            nn.init.zeros_(self.crowd_gate_proj.bias)
+            # EMA of the marginal prototype usage (reduces Monte-Carlo noise)
+            self.register_buffer(
+                'crowd_w_ema',
+                torch.full((self.n_crowd_protos,), 1.0 / self.n_crowd_protos),
+            )
+            self._crowd_step = 0
+        else:
+            self.user_vec_dim_detected = kv_dim
 
         # Add text-modality fusion layer
         text_dim = self.text_embeddings.shape[1]
@@ -174,6 +234,201 @@ class CSA(AbstractModel):
 
     def set_epoch(self, epoch: int):
         self.current_epoch = epoch
+
+    def _load_user_vectors(self) -> torch.Tensor:
+        """Load per-user vectors produced by ``preprocess/encode_users.py``.
+
+        Preference order:
+          1. ``user_pca_embeddings_{d}d.npy``  (d = ``user_vec_dim`` if given)
+          2. any ``user_pca_embeddings_*d.npy`` in the processed dir
+          3. ``user_embeddings.sent_emb``      (raw float32 matrix)
+
+        Row 0 is the [PAD] user and stays all-zero, matching
+        ``dataset.id_mapping['id2user']``. Users missing from the file keep a
+        zero row; they are filtered out of the crowd losses via a valid mask.
+
+        Returns:
+            FloatTensor of shape [n_users, D], or None when nothing is found.
+        """
+        category = self.config.get('category', 'Beauty')
+        cache_dir = self.config.get('cache_dir', 'cache')
+        processed_dir = os.path.join(
+            cache_dir, 'AmazonReviews2014', category, 'processed')
+
+        n_users = self.dataset.n_users
+        want_dim = self.config.get('user_vec_dim', None)
+
+        matrix, src = None, None
+
+        if want_dim:
+            cand = os.path.join(processed_dir, f'user_pca_embeddings_{int(want_dim)}d.npy')
+            if os.path.exists(cand):
+                matrix, src = np.load(cand), cand
+
+        if matrix is None:
+            files = sorted(glob.glob(
+                os.path.join(processed_dir, 'user_pca_embeddings_*d.npy')))
+            if files:
+                matrix, src = np.load(files[0]), files[0]
+
+        if matrix is None:
+            sent_emb = os.path.join(processed_dir, 'user_embeddings.sent_emb')
+            meta_path = os.path.join(processed_dir, 'user_embeddings_meta.json')
+            if os.path.exists(sent_emb) and os.path.exists(meta_path):
+                with open(meta_path, 'r') as f:
+                    meta = json.load(f)
+                raw_dim = int(meta.get('raw_dim', 0))
+                if raw_dim > 0:
+                    flat = np.fromfile(sent_emb, dtype=np.float32)
+                    if flat.size % raw_dim == 0:
+                        matrix = flat.reshape(-1, raw_dim)
+                        src = sent_emb
+
+        if matrix is None:
+            print('[CROWD] No user vector file found '
+                  '(run preprocess/encode_users.py --pca-dim 512). '
+                  'crowd clustering falls back to user SID embeddings.')
+            return None
+
+        if matrix.shape[0] != n_users:
+            print(f'[CROWD] user vector rows ({matrix.shape[0]}) != n_users '
+                  f'({n_users}); truncating/padding to match.')
+            fixed = np.zeros((n_users, matrix.shape[1]), dtype=np.float32)
+            m = min(n_users, matrix.shape[0])
+            fixed[:m] = matrix[:m]
+            matrix = fixed
+
+        print(f'[CROWD] Loaded user vectors {matrix.shape} from {src}')
+        return torch.from_numpy(matrix.astype(np.float32))
+
+    def _get_user_vectors(self, user_idx, device):
+        """Lazily load user vectors and gather the requested rows.
+
+        Returns:
+            (vec [B, D] or None, valid [B] bool)
+        """
+        if not self._user_vecs_loaded:
+            self._user_vecs = self._load_user_vectors()
+            self._user_vecs_loaded = True
+
+        if self._user_vecs is None:
+            return None, None
+
+        key = str(device)
+        if key not in self._user_vecs_cache:
+            self._user_vecs_cache[key] = self._user_vecs.to(device)
+        table = self._user_vecs_cache[key]
+
+        idx = user_idx.long().clamp(0, table.shape[0] - 1)
+        vec = table[idx]                                   # [B, D]
+        # A user is usable if the row is non-zero (encode_users leaves zeros
+        # for [PAD]/unknown users).
+        valid = vec.abs().sum(dim=-1) > 1e-8
+        return vec, valid
+
+    def _crowd_forward(self, user_idx, u_emb, device):
+        """Soft prototype assignment -> population vector d.
+
+        Args:
+            user_idx: [B] long, remapped user ids (0 == [PAD]/unknown).
+            u_emb:    [B, L, kv_dim] or None, fallback user encoding.
+
+        Returns:
+            (d [B, d_crowd] or None, w [B, n_protos] or None, valid [B] bool or None)
+        """
+        if not self.use_crowd_cluster:
+            return None, None, None
+
+        vec, valid = self._get_user_vectors(user_idx, device)
+
+        if vec is None:
+            # Fallback: pool the user SID embeddings (same semantic space as
+            # the global K/V tokens). Used when encode_users.py was not run.
+            if u_emb is None:
+                return None, None, None
+            vec = u_emb.mean(dim=1)                        # [B, kv_dim]
+            valid = torch.ones(vec.shape[0], dtype=torch.bool, device=device)
+            if self._user_sid_valid_buf is not None:
+                valid = self._user_sid_valid_buf[user_idx.long()]
+
+        q = self.crowd_q_proj(vec)                         # [B, d_crowd]
+        # No normalisation, no temperature: both K and V stay fully learnable.
+        logits = q @ self.crowd_K.t()                      # [B, K]
+        w = F.softmax(logits, dim=-1)                      # [B, K]
+        d = w @ self.crowd_V                               # [B, d_crowd]
+        return d, w, valid
+
+    def _crowd_gate(self, d):
+        """2*sigmoid(Linear(d)) : starts at 1.0 so the gate is an identity."""
+        return 2.0 * torch.sigmoid(self.crowd_gate_proj(d))
+
+    def _crowd_losses(self, w, d, valid, pos_ids):
+        """Entropy balance + orthogonality + supervised InfoNCE on d.
+
+        Returns (loss, stats dict).
+        """
+        device = w.device
+        n_protos = self.n_crowd_protos
+        stats = {}
+        loss = w.new_zeros(())
+
+        # ── (a) marginal entropy balance: KL(uniform || w_bar) ────────────
+        # NOTE: w_bar must stay *differentiable* w.r.t. w, otherwise this term
+        # is a constant and provides no learning signal. The EMA copy is only
+        # a low-variance readout for monitoring (B ~ 2*K at B=256, K=128).
+        w_bar = w.mean(dim=0).clamp_min(1e-8)              # [K], differentiable
+        # H(U) - H(w_bar) = sum_i w_bar_i * (log w_bar_i + log K) >= 0
+        l_bal = (w_bar * (w_bar.log() + math.log(n_protos))).sum()
+        with torch.no_grad():
+            self.crowd_w_ema.mul_(self.crowd_bal_ema).add_(
+                w.detach().mean(dim=0), alpha=1.0 - self.crowd_bal_ema)
+            ema = self.crowd_w_ema.clamp_min(1e-8)
+            stats['crowd_bal'] = (ema * (ema.log() + math.log(n_protos))).sum()
+            stats['crowd_usage_max'] = ema.max() * n_protos
+            # sharpness of the per-sample assignment (nats, max = log K)
+            stats['crowd_entropy'] = -(
+                w.detach() * w.detach().clamp_min(1e-8).log()).sum(-1).mean()
+
+        # ── (b) prototype orthogonality (hinge on cosine, K == d_crowd) ───
+        if self.crowd_orth_weight > 0:
+            K_n = F.normalize(self.crowd_K, dim=-1)        # [K, d], read-only
+            cos = K_n @ K_n.t()
+            eye = torch.eye(n_protos, device=device, dtype=cos.dtype)
+            off = cos - eye
+            l_orth = F.relu(off - self.crowd_orth_margin).pow(2).mean()
+            stats['crowd_orth'] = l_orth.detach()
+            loss = loss + self.crowd_orth_weight * l_orth
+
+        # ── (c) InfoNCE on d: pull together same first-digit user SID ────
+        l_info = None
+        if self.crowd_info_weight > 0 and pos_ids is not None and w.shape[0] > 1:
+            # Guard against degenerate groupings: with a single distinct id
+            # every pair is "positive", so the objective would collapse all d
+            # onto one point. This happens when the user SID codebook is
+            # missing (all ids == 0) or masked out.
+            pid = pos_ids if valid is None else pos_ids[valid]
+            if pid.numel() > 1 and torch.unique(pid).numel() > 1:
+                d_n = F.normalize(d, dim=-1)
+                sim = (d_n @ d_n.t()) / self.crowd_info_tau    # [B, B]
+                eye = torch.eye(sim.shape[0], device=device, dtype=torch.bool)
+                sim = sim.masked_fill(eye, -1e4)
+                same = pos_ids.view(-1, 1) == pos_ids.view(1, -1)
+                pos = same & ~eye
+                if valid is not None:
+                    vm = valid.view(-1, 1) & valid.view(1, -1)
+                    pos = pos & vm
+                n_pos = pos.sum(dim=1)
+                has_pos = n_pos > 0
+                if has_pos.any():
+                    logp = sim - torch.logsumexp(sim, dim=1, keepdim=True)
+                    per = -(logp * pos.float()).sum(dim=1) / n_pos.clamp_min(1)
+                    l_info = per[has_pos].mean()
+                    stats['crowd_info'] = l_info.detach()
+                    stats['crowd_pos_ratio'] = has_pos.float().mean().detach()
+                    loss = loss + self.crowd_info_weight * l_info
+
+        loss = loss + self.crowd_bal_weight * l_bal
+        return loss, stats
 
     def _load_text_embeddings(self) -> torch.Tensor:
         try:
@@ -489,23 +744,42 @@ class CSA(AbstractModel):
         crowd = None
         user_kv = None
         user_kv_valid = None
+        user_idx = None
+        crowd_d = None
+        crowd_w = None
+        crowd_valid = None
+        crowd_pos_ids = None
 
-        if (self.use_mlora or self.use_user_kv) and 'user_idx' in batch:
+        need_user_emb = self.use_user_kv or self.use_crowd_cluster or self.use_mlora
+        # u_emb doubles as the fallback crowd representation when the
+        # encode_users.py vectors are missing.
+        need_u_emb = self.use_user_kv or (
+            self.use_crowd_cluster and self._user_vecs is None)
+        u_emb = None
+        has_sid = self._user_id2tokens_buf is not None
+        if need_user_emb and 'user_idx' in batch and has_sid:
             user_idx = batch['user_idx'].long()   # [B]
 
-            if self.use_mlora and self._user_id2tokens_buf is not None:
-                # crowd = first SID digit (values in [0, num_crowds))
-                # user_id2tokens stores FLAT global ids, but digit-0 raw code
-                # == flat id since offset[0]=0.
-                crowd = self._user_id2tokens_buf[user_idx, 0]   # [B]
+            # first SID digit == crowd id (offset[0] == 0, so flat id == raw code)
+            crowd_pos_ids = self._user_id2tokens_buf[user_idx, 0]   # [B]
 
-            if self.use_user_kv and self._user_id2tokens_buf is not None:
+            if self.use_mlora:
+                crowd = crowd_pos_ids
+
+            if need_u_emb and self.user_code_emb is not None:
                 u_tokens = self._user_id2tokens_buf[user_idx]      # [B, L]
                 u_emb    = self.user_code_emb(u_tokens)             # [B, L, kv_dim]
+
+            if self.use_user_kv:
                 K_u      = self.k_proj_u(u_emb)                     # [B, L, kv_dim]
                 V_u      = self.v_proj_u(u_emb)
                 user_kv  = (K_u, V_u)
                 user_kv_valid = self._user_sid_valid_buf[user_idx]  # [B]
+        elif 'user_idx' in batch and (self.use_crowd_cluster or self.use_mlora):
+            # No user SID codebook: crowd clustering can still run off the
+            # encode_users.py vectors, and MLoRA just degrades to the shared
+            # adapter (crowd stays None).
+            user_idx = batch['user_idx'].long()
 
         for blk in self.gpt2.h:
             blk.attn.set_context(
@@ -560,7 +834,23 @@ class CSA(AbstractModel):
             inputs_embeds=fused_embeddings,
             attention_mask=batch['attention_mask']
         )
-        final_states = [self.pred_heads[i](outputs.last_hidden_state).unsqueeze(-2) for i in range(self.n_pred_head)]
+        last_hidden = outputs.last_hidden_state
+
+        # ── Crowd vector d -> identity-initialised gate on the last layer ──
+        crowd_loss = None
+        if self.use_crowd_cluster and user_idx is not None:
+            crowd_d, crowd_w, crowd_valid = self._crowd_forward(
+                user_idx, u_emb, last_hidden.device)
+            if crowd_d is not None:
+                gate = self._crowd_gate(crowd_d)                # [B, n_embd], ~1.0 at init
+                last_hidden = last_hidden * gate.unsqueeze(1)   # [B, S, n_embd]
+                outputs.last_hidden_state = last_hidden         # keep the output consistent
+                if return_loss:
+                    crowd_loss, crowd_stats = self._crowd_losses(
+                        crowd_w, crowd_d, crowd_valid, crowd_pos_ids)
+                    outputs.crowd_stats = crowd_stats
+
+        final_states = [self.pred_heads[i](last_hidden).unsqueeze(-2) for i in range(self.n_pred_head)]
         final_states = torch.cat(final_states, dim=-2)
         outputs.final_states = final_states
         if return_loss:
@@ -579,7 +869,18 @@ class CSA(AbstractModel):
                 for i in range(self.n_pred_head)
             ]
             base_loss = torch.mean(torch.stack(losses))
-            outputs.loss = base_loss
+            if crowd_loss is not None:
+                if self.crowd_warmup_steps > 0:
+                    # ramp the auxiliary objective in so the prototypes first
+                    # form a meaningful geometry from the main task alone
+                    ramp = min(1.0, float(self._crowd_step)
+                               / float(self.crowd_warmup_steps))
+                    crowd_loss = crowd_loss * ramp
+                self._crowd_step += 1
+            if crowd_loss is not None and torch.isfinite(crowd_loss):
+                outputs.loss = base_loss + crowd_loss
+            else:
+                outputs.loss = base_loss
 
         return outputs
 

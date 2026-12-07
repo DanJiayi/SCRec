@@ -57,6 +57,25 @@ num_workers: 64
 use_mlora: true
 use_user_kv: true
 
+# ── Learnable crowd soft-clustering (v5) ──────────────────────────────────────
+# user vector -> q (d_crowd) -> q @ K^T -> softmax -> w -> w @ V -> d (d_crowd)
+# d then goes through Linear + 2*sigmoid and gates the last hidden layer.
+# Set use_crowd_cluster=false (or --use_crowd_cluster=false) to restore the
+# previous behaviour exactly.
+use_crowd_cluster: true
+n_crowd_protos: 128        # number of prototypes K
+d_crowd: 128               # prototype / representation dimension
+crowd_bal_weight: 0.01     # marginal entropy balance (one-sided KL)
+crowd_orth_weight: 0.1     # prototype orthogonality (hinge on cosine)
+crowd_info_weight: 0.03    # InfoNCE on d, positives = same first-digit user SID
+crowd_bal_ema: 0.99        # EMA decay for the marginal usage estimate
+crowd_orth_margin: 0.1     # cosine above this margin is penalised
+crowd_info_tau: 0.2        # temperature of the InfoNCE on d
+crowd_warmup_steps: 1000   # linear ramp-in of the auxiliary losses
+# Dimension of the user_pca_embeddings_{d}d.npy produced by encode_users.py.
+# Leave null to auto-pick the first matching file in the processed dir.
+user_vec_dim: ~
+
 # Crowd partitions (must equal the first user SID codebook size, e.g. 32)
 num_crowds: 32
 # K/V heads: MUST equal n_head (4) — standard MHA, identical to the original

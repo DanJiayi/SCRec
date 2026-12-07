@@ -100,6 +100,8 @@ class Trainer:
             # Training
             self.model.train()
             total_loss = 0.0
+            crowd_stat_sums = defaultdict(float)
+            crowd_stat_count = 0
             train_progress_bar = tqdm(
                 train_dataloader,
                 total=len(train_dataloader),
@@ -116,11 +118,29 @@ class Trainer:
                 scheduler.step()
                 total_loss = total_loss + loss.item()
 
+                stats = getattr(outputs, 'crowd_stats', None)
+                if stats:
+                    crowd_stat_count += 1
+                    for k, v in stats.items():
+                        try:
+                            crowd_stat_sums[k] += float(v)
+                        except (TypeError, ValueError):
+                            pass
+
             # self.accelerator.log({"Loss/train_loss": total_loss / len(train_dataloader)}, step=epoch + 1)
             # self.log(f'[Epoch {epoch + 1}] Train Loss: {total_loss / len(train_dataloader)}')
             avg_loss = total_loss / len(train_dataloader)
             log_dict = {"Loss/train_loss": avg_loss}
             msg = f"[Epoch {epoch + 1}] Train Loss: {avg_loss:.4f}"
+
+            # Optional auxiliary diagnostics (crowd soft-clustering, etc.),
+            # averaged over the epoch's batches.
+            if crowd_stat_sums:
+                n_b = max(1, crowd_stat_count)
+                for k, v in crowd_stat_sums.items():
+                    log_dict[f"Crowd/{k}"] = v / n_b
+                msg += " | " + " ".join(
+                    f"{k}={v / n_b:.4f}" for k, v in crowd_stat_sums.items())
 
             self.accelerator.log(log_dict, step=epoch + 1)
             self.log(msg)
