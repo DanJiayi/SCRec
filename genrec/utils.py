@@ -59,6 +59,64 @@ def get_command_line_args_str():
     return '_'.join(sys.argv).replace('/', '|')
 
 
+# ext4 / overlayfs cap a single path component at 255 bytes. Going over makes
+# torch.save() fail with "File ... cannot be opened" (and the log FileHandler
+# raise ENAMETOOLONG); the failure is silent until the first checkpoint write,
+# so it costs one full epoch per grid combo.
+_MAX_FILENAME_BYTES = 255
+_TRUNC_MARK = '~'
+
+
+def _fit_filename(name: str, limit: int = _MAX_FILENAME_BYTES) -> str:
+    """Trim `name` to at most `limit` UTF-8 bytes without losing uniqueness.
+
+    `get_file_name` inlines the whole `sys.argv`, so grid scripts that pass a
+    dozen `--key=value` flags overflow the 255-byte limit. Truncation keeps the
+    head (run_id + leading args, for readability) and the tail (run_local_time
+    + config md5), joined by ``~``.
+
+    The config md5 alone is NOT enough to separate grid combos once the head is
+    cut short: the distinguishing ``--flag=value`` tokens sit early in argv and
+    would be the first thing dropped. A hash of the *complete* original name is
+    therefore appended, so collisions are structurally impossible instead of
+    depending on how much happened to be cut.
+    """
+    raw = name.encode('utf-8')
+    if len(raw) <= limit:
+        return name
+
+    # Split the extension off so it always survives.
+    stem, dot, ext = name.rpartition('.')
+    if not dot or len(ext) > 10:
+        stem, ext = name, ''
+    else:
+        dot = '.'
+
+    # Uniqueness token derived from the FULL untruncated name.
+    uniq = hashlib.sha1(raw).hexdigest()[:8]
+    tail = stem[-24:]                     # run_local_time tail + config md5
+
+    fixed = len((_TRUNC_MARK + tail + '-' + uniq + dot + ext).encode('utf-8'))
+
+    def _compose(head: str) -> str:
+        return '{}{}{}-{}{}{}'.format(head, _TRUNC_MARK, tail, uniq, dot, ext)
+
+    head_budget = max(1, limit - fixed)
+    head = stem[:head_budget]
+    # Prefer cutting on an argv separator so the head does not end mid-token.
+    if len(head) < len(stem):
+        cut = head.rfind('_')
+        if cut > head_budget // 2:        # still keep a useful amount of head
+            head = head[:cut]
+
+    out = _compose(head)
+    # defend against multi-byte characters pushing us back over the limit
+    while len(out.encode('utf-8')) > limit and len(head) > 0:
+        head = head[:-1]
+        out = _compose(head)
+    return out
+
+
 def get_file_name(config: dict, suffix: str = ''):
     config_str = "".join([str(value) for key, value in config.items() if key != 'accelerator'])
     md5 = hashlib.md5(config_str.encode(encoding="utf-8")).hexdigest()[:6]
@@ -66,7 +124,9 @@ def get_file_name(config: dict, suffix: str = ''):
     logfilename = "{}-{}-{}-{}{}".format(
         config["run_id"], command_line_args, config['run_local_time'], md5, suffix
     )
-    return logfilename
+    # Single choke point: the log path, the checkpoint path and the tensorboard
+    # run name all come from here, so guarding here fixes all three at once.
+    return _fit_filename(logfilename)
 
 
 def init_logger(config: dict):
