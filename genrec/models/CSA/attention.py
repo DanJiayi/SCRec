@@ -124,7 +124,9 @@ class CSAAttention(nn.Module):
         crowd:         LongTensor [B], values in [0, num_crowds)
         user_kv:       tuple (K, V), each [B, n_user_tokens, kv_dim],
                        already projected and shared across all layers
-        user_kv_valid: BoolTensor [B]; False rows are masked out of attention
+        user_kv_valid: BoolTensor [B] or [B, n_user_tokens]; per-user or
+                       per-token-group validity.  False entries are masked
+                       out of attention for the corresponding key positions.
         """
         self._crowd = crowd
         self._user_kv = user_kv
@@ -247,10 +249,15 @@ class CSAAttention(nn.Module):
                 local = attention_mask.to(torch.bool).view(B, 1, 1, T_local)
                 if has_global:
                     valid = self._user_kv_valid
+                    n_glob = S - T_local
                     if valid is None:
-                        glob = torch.ones(B, 1, 1, S - T_local, dtype=torch.bool, device=device)
+                        glob = torch.ones(B, 1, 1, n_glob, dtype=torch.bool, device=device)
+                    elif valid.dim() == 2:
+                        # per-token-group validity: [B, n_glob] -> [B,1,1,n_glob]
+                        glob = valid.to(torch.bool).view(B, 1, 1, n_glob)
                     else:
-                        glob = valid.view(B, 1, 1, 1).expand(B, 1, 1, S - T_local)
+                        # per-user validity: [B] broadcast to every global token
+                        glob = valid.view(B, 1, 1, 1).expand(B, 1, 1, n_glob)
                     key_ok = torch.cat([local, glob], dim=-1)  # [B,1,1,S]
                 else:
                     key_ok = local

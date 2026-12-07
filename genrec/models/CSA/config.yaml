@@ -87,6 +87,12 @@ adapter_rank: 8
 adapter_alpha: 16.0
 # Number of user SID digits / global K/V tokens per user
 n_user_tokens: 6
+# Extra global K/V tokens (appended after the 6 SID tokens when enabled)
+# use_user_vec_global: pre-quantisation user vector (512-d -> kv_dim)
+# use_group_vec_global: 2048-group mean vector (512-d -> kv_dim)
+# Both default true; run preprocess/compute_group_embeddings.py first.
+use_user_vec_global: true
+use_group_vec_global: true
 # Per-digit codebook sizes of the user Sinkhorn RQ-VAE (must sum correctly)
 user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
 # Path to the user SID JSON codebook produced by train_rqvae_user_sid.py.

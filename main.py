@@ -26,6 +26,11 @@ def parse_args():
     # Learnable crowd soft-clustering switch (overrides config.yaml when given)
     parser.add_argument('--use_crowd_cluster', type=str2bool, default=None,
                         help='Enable learnable crowd clustering + gate (overrides config.yaml)')
+    # Extra global K/V token switches (override config.yaml when given)
+    parser.add_argument('--use_user_vec_global', type=str2bool, default=None,
+                        help='Append pre-quantisation user vector as a global K/V token')
+    parser.add_argument('--use_group_vec_global', type=str2bool, default=None,
+                        help='Append 2048-group mean vector as a global K/V token')
     # Parse epochs explicitly to avoid being missed by parse_command_line_args or affected by override order
     # parser.add_argument('--epochs', type=int, default=None, help='Number of training epochs')
     return parser.parse_known_args()
@@ -51,6 +56,10 @@ if __name__ == '__main__':
         command_line_configs['use_user_kv'] = args.use_user_kv
     if args.use_crowd_cluster is not None:
         command_line_configs['use_crowd_cluster'] = args.use_crowd_cluster
+    if args.use_user_vec_global is not None:
+        command_line_configs['use_user_vec_global'] = args.use_user_vec_global
+    if args.use_group_vec_global is not None:
+        command_line_configs['use_group_vec_global'] = args.use_group_vec_global
 
     # # Pass epochs explicitly to guarantee command-line --epochs=N takes effect (highest priority)
     # if args.epochs is not None:

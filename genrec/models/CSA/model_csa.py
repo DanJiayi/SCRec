@@ -218,6 +218,45 @@ class CSA(AbstractModel):
         else:
             self.user_vec_dim_detected = kv_dim
 
+        # ── Extra global K/V tokens: pre-quant user vector + 2048-group mean ──────
+        # Token layout (when all enabled): [SID×6 | user_vec×1 | group_vec×1]
+        # Both tokens are static lookups (no gradient into the user vector table).
+        # Disable independently with use_user_vec_global/use_group_vec_global.
+        self.use_user_vec_global  = _as_bool(config.get('use_user_vec_global', True))
+        self.use_group_vec_global = _as_bool(config.get('use_group_vec_global', True))
+
+        # Store d1 offset so forward can recover raw d1 code from the flat token id
+        # (codebook_sizes[0] == 32 == user_sid_offset[1]).
+        _sid_sizes = config.get('user_sid_codebook_sizes', [32, 64, 128, 128, 256, 256])
+        self._sid_offset_d1 = int(_sid_sizes[0])  # = 32 by default
+
+        self._group_vecs        = None
+        self._group_vecs_cache  = {}
+
+        # user_vec projections: 512-d -> kv_dim, independent K and V
+        # (mirrors the separate k_proj_u / v_proj_u used by the SID tokens).
+        if self.use_user_vec_global and self._user_vecs is not None:
+            uv_dim = int(self._user_vecs.shape[1])
+            self.user_vec_k_proj = nn.Linear(uv_dim, kv_dim, bias=False)
+            self.user_vec_v_proj = nn.Linear(uv_dim, kv_dim, bias=False)
+        else:
+            self.user_vec_k_proj = None
+            self.user_vec_v_proj = None
+
+        # group_vec projections: loaded lazily; dim determined after load
+        if self.use_group_vec_global:
+            self._group_vecs = self._load_group_embeddings()
+            if self._group_vecs is not None:
+                gv_dim = int(self._group_vecs.shape[1])
+                self.group_vec_k_proj = nn.Linear(gv_dim, kv_dim, bias=False)
+                self.group_vec_v_proj = nn.Linear(gv_dim, kv_dim, bias=False)
+            else:
+                self.group_vec_k_proj = None
+                self.group_vec_v_proj = None
+        else:
+            self.group_vec_k_proj = None
+            self.group_vec_v_proj = None
+
         # Add text-modality fusion layer
         text_dim = self.text_embeddings.shape[1]
         self.modality_fusion = nn.Linear(
@@ -301,6 +340,47 @@ class CSA(AbstractModel):
         print(f'[CROWD] Loaded user vectors {matrix.shape} from {src}')
         return torch.from_numpy(matrix.astype(np.float32))
 
+    def _load_group_embeddings(self) -> torch.Tensor:
+        """Load the [2048, D] group-averaged user embeddings.
+
+        Produced by ``preprocess/compute_group_embeddings.py``.  Returns None
+        when the file is not yet present.
+        """
+        category  = self.config.get('category',  'Beauty')
+        cache_dir = self.config.get('cache_dir', 'cache')
+        processed_dir = os.path.join(
+            cache_dir, 'AmazonReviews2014', category, 'processed')
+
+        # Accept any dim; prefer the one matching the user vec dim if known.
+        want_dim = getattr(self, 'user_vec_dim_detected', None)
+        matrix, src = None, None
+
+        if want_dim:
+            cand = os.path.join(
+                processed_dir, f'user_group_embeddings_2048x{int(want_dim)}.npy')
+            if os.path.exists(cand):
+                matrix, src = np.load(cand), cand
+
+        if matrix is None:
+            files = sorted(glob.glob(
+                os.path.join(processed_dir, 'user_group_embeddings_2048x*.npy')))
+            if files:
+                matrix, src = np.load(files[-1]), files[-1]  # largest dim last
+
+        if matrix is None:
+            print('[GLOBAL_KV] Group embedding file not found '
+                  '(run preprocess/compute_group_embeddings.py). '
+                  'use_group_vec_global will be a no-op.')
+            return None
+
+        if matrix.shape[0] != 2048:
+            print(f'[GLOBAL_KV] Group embedding has {matrix.shape[0]} rows '
+                  f'(expected 2048); skipping.')
+            return None
+
+        print(f'[GLOBAL_KV] Loaded group embeddings {matrix.shape} from {src}')
+        return torch.from_numpy(matrix.astype(np.float32))
+
     def _get_user_vectors(self, user_idx, device):
         """Lazily load user vectors and gather the requested rows.
 
@@ -323,6 +403,33 @@ class CSA(AbstractModel):
         vec = table[idx]                                   # [B, D]
         # A user is usable if the row is non-zero (encode_users leaves zeros
         # for [PAD]/unknown users).
+        valid = vec.abs().sum(dim=-1) > 1e-8
+        return vec, valid
+
+    def _get_group_vector(self, user_idx, sid_tokens, device):
+        """Look up the group-mean vector for each user in the batch.
+
+        group_id = raw_d0 * 64 + raw_d1
+                 = sid_tokens[:,0] * 64 + (sid_tokens[:,1] - _sid_offset_d1)
+
+        Returns:
+            (vec [B, D] or None, valid [B] bool)
+        """
+        if self._group_vecs is None or sid_tokens is None:
+            return None, None
+
+        key = str(device)
+        if key not in self._group_vecs_cache:
+            self._group_vecs_cache[key] = self._group_vecs.to(device)
+        table = self._group_vecs_cache[key]              # [2048, D]
+
+        raw_d0 = sid_tokens[:, 0].long()                 # offset[0]=0
+        raw_d1 = sid_tokens[:, 1].long() - self._sid_offset_d1  # subtract 32
+        group_id = (raw_d0 * 64 + raw_d1).clamp(0, 2047)
+
+        vec   = table[group_id]                          # [B, D]
+        # A group row is valid when it is non-zero (global-mean fallback rows
+        # are still non-zero as long as any user has a valid embedding).
         valid = vec.abs().sum(dim=-1) > 1e-8
         return vec, valid
 
@@ -773,8 +880,49 @@ class CSA(AbstractModel):
             if self.use_user_kv:
                 K_u      = self.k_proj_u(u_emb)                     # [B, L, kv_dim]
                 V_u      = self.v_proj_u(u_emb)
-                user_kv  = (K_u, V_u)
-                user_kv_valid = self._user_sid_valid_buf[user_idx]  # [B]
+                K_parts  = [K_u]
+                V_parts  = [V_u]
+                # Per-token validity: start with [B, n_sid] from the SID flag
+                sid_valid = self._user_sid_valid_buf[user_idx]      # [B]
+                n_sid = K_u.shape[1]
+                valid_parts = [
+                    sid_valid.unsqueeze(1).expand(-1, n_sid).bool()  # [B, n_sid]
+                ]
+
+                # ── extra token: pre-quantisation user vector ─────────────
+                if (self.use_user_vec_global
+                        and self.user_vec_k_proj is not None
+                        and user_idx is not None):
+                    u_vec, u_vec_valid = self._get_user_vectors(
+                        user_idx, K_u.device)
+                    if u_vec is not None:
+                        K_parts.append(
+                            self.user_vec_k_proj(u_vec).unsqueeze(1))   # [B,1,kv]
+                        V_parts.append(
+                            self.user_vec_v_proj(u_vec).unsqueeze(1))   # [B,1,kv]
+                        valid_parts.append(
+                            u_vec_valid.unsqueeze(1).bool())            # [B,1]
+
+                # ── extra token: 2048-group mean vector ────────────────────
+                _sid_toks = self._user_id2tokens_buf[user_idx]      # [B, L]
+                if (self.use_group_vec_global
+                        and self.group_vec_k_proj is not None
+                        and _sid_toks is not None):
+                    g_vec, g_valid = self._get_group_vector(
+                        user_idx, _sid_toks, K_u.device)
+                    if g_vec is not None:
+                        K_parts.append(
+                            self.group_vec_k_proj(g_vec).unsqueeze(1))  # [B,1,kv]
+                        V_parts.append(
+                            self.group_vec_v_proj(g_vec).unsqueeze(1))  # [B,1,kv]
+                        valid_parts.append(
+                            g_valid.unsqueeze(1).bool())                # [B,1]
+
+                K_all = torch.cat(K_parts, dim=1)   # [B, total_global, kv_dim]
+                V_all = torch.cat(V_parts, dim=1)
+                user_kv       = (K_all, V_all)
+                # [B, total_global] per-token validity sent to attention.py
+                user_kv_valid = torch.cat(valid_parts, dim=1)
         elif 'user_idx' in batch and (self.use_crowd_cluster or self.use_mlora):
             # No user SID codebook: crowd clustering can still run off the
             # encode_users.py vectors, and MLoRA just degrades to the shared
