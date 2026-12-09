@@ -221,7 +221,7 @@ def main():
     cap = int(np.ceil(args.capacity_ratio * min(sizes[c] for c in crowds) / args.K))
     print(f"[CONF ] recluster K={args.K}  cap≈{cap}  iters={args.sinkhorn_iters}  "
           f"tau={args.tau}  metric=squared-euclidean (matches training)  "
-          f"cluster-in={args.cluster-in if False else args.cluster_in}")
+          f"cluster-in={args.cluster_in}")
 
     n = len(crowds)
     n_row = n_col = int(np.ceil(np.sqrt(n)))
