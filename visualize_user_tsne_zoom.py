@@ -43,6 +43,23 @@ from visualize_user_tsne import (
 )
 
 
+# ------------------------------------------------------- layer-1 code encoding
+# 64 codes are encoded as 16 colors x 4 marker shapes, so every (color, shape)
+# pair is unique and much easier to tell apart than 64 hues alone:
+#     color  = code % 16
+#     marker = code // 16      (o circle / ^ triangle / s square / D diamond)
+ZOOM_MARKERS = ["o", "^", "s", "D"]
+
+
+def zoom_palette(n_colors: int = 16) -> np.ndarray:
+    """Strong (non-pastel) colors only: the dark half of tab20 + tab20b."""
+    pool = np.vstack([
+        plt.get_cmap("tab20")(np.linspace(0, 1, 20))[0::2],    # 10 strong
+        plt.get_cmap("tab20b")(np.linspace(0, 1, 20))[0::2],   # 10 strong
+    ])
+    return pool[:n_colors]
+
+
 # ------------------------------------------------------------------------ io
 
 def load_two_layers(args):
@@ -117,7 +134,8 @@ def main():
     parser.add_argument("--min-panel-points", type=int, default=30,
                         help="Skip crowds smaller than this when sampling.")
     parser.add_argument("--layer1-size", type=int, default=64)
-    parser.add_argument("--point-size", type=float, default=14.0)
+    parser.add_argument("--point-size", type=float, default=30.0,
+                        help="Marker size in pt^2; keep >= 25 so shapes stay legible.")
     parser.add_argument("--alpha", type=float, default=0.85)
     parser.add_argument("--panel-label", type=int, default=1,
                         help="1 = draw a small 'layer0 = s' tag inside each panel.")
@@ -153,7 +171,8 @@ def main():
     fig, axes = plt.subplots(n_row, n_col, figsize=(6.5 * n_col, 6.0 * n_row), dpi=150)
     axes = np.atleast_1d(axes).ravel()
 
-    palette = discrete_colors(args.layer1_size)   # fixed 64-slot palette
+    palette = zoom_palette()                     # 16 strong colors
+    n_marker = len(ZOOM_MARKERS)
 
     npz_payload = {}
     for ax, sid in zip(axes, chosen):
@@ -168,9 +187,15 @@ def main():
 
         for code in np.unique(ys):
             m = ys == code
-            ax.scatter(Z[m, 0], Z[m, 1], s=args.point_size, alpha=args.alpha,
-                       linewidths=0, color=palette[code % len(palette)],
-                       rasterized=ys.size > 3000)
+            ax.scatter(
+                Z[m, 0], Z[m, 1],
+                s=args.point_size,
+                alpha=args.alpha,
+                linewidths=0,
+                color=palette[code % len(palette)],          # 16 colors
+                marker=ZOOM_MARKERS[(code // len(palette)) % n_marker],  # 4 shapes
+                rasterized=ys.size > 3000,
+            )
         if args.panel_label:
             ax.text(0.02, 0.98, f"layer0 = {sid}", transform=ax.transAxes,
                     ha="left", va="top", fontsize=11,
@@ -192,7 +217,9 @@ def main():
     npz_payload["sids"] = np.array(chosen)
     np.savez(out.rsplit(".", 1)[0] + "_coords.npz", **npz_payload)
     print(f"[SAVE] coords -> {out.rsplit('.', 1)[0]}_coords.npz")
-    print(f"[DONE] {src} | crowds={chosen} | color=layer-1 SID ({args.layer1_size}-way)")
+    print(f"[DONE] {src} | crowds={chosen} | "
+          f"layer1 code -> color=code%{len(palette)}, marker=code//{len(palette)} "
+          f"({args.layer1_size}-way)")
 
 
 if __name__ == "__main__":
