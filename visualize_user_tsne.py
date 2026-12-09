@@ -20,6 +20,9 @@ Example
 -------
     python3 visualize_user_tsne.py --category Beauty --layer 0 --per-class 400
     # -> debug_embeddings/tsne_user_sid0_Beauty.png (+ *_coords.npz)
+
+    python3 visualize_user_tsne.py --use-umap 1 --category Beauty --layer 0
+    # -> debug_embeddings/umap_user_sid0_Beauty.png
 """
 
 import argparse
@@ -159,7 +162,10 @@ def main():
                         help="Which SID digit to use as the color (0 = 32 crowds).")
     parser.add_argument("--vec-dim", type=int, default=512,
                         help="Prefer user_pca_embeddings_{d}d.npy")
-    parser.add_argument("--method", type=str, default="tsne", choices=["tsne", "umap"])
+    parser.add_argument("--method", type=str, default="tsne", choices=["tsne", "umap"],
+                        help="Projection backend. Prefer --use-umap for the 1/0 switch.")
+    parser.add_argument("--use-umap", type=int, default=0, choices=[0, 1],
+                        help="1 = use UMAP instead of t-SNE (overrides --method).")
     parser.add_argument("--perplexity", type=float, default=30.0)
     parser.add_argument("--n-iter", type=int, default=1000)
     parser.add_argument("--per-class", type=int, default=0,
@@ -175,6 +181,8 @@ def main():
                         help="Default: debug_embeddings/{method}_user_sid{layer}_{category}.png")
     args = parser.parse_args()
 
+    # --use-umap 1/0 is the primary switch; --method stays as an explicit fallback
+    method = "umap" if args.use_umap else args.method
     rng = np.random.default_rng(42)
 
     # ---- load ----
@@ -214,13 +222,13 @@ def main():
           f"per-code min/max/median={counts.min()}/{counts.max()}/{int(np.median(counts))}")
 
     # ---- project ----
-    print(f"[PROJ] {args.method} on {Xs.shape} ...")
-    Z, proj_desc = reduce_2d(Xs, args.method, args.perplexity, args.n_iter, 42)
+    print(f"[PROJ] {method} on {Xs.shape} ...")
+    Z, proj_desc = reduce_2d(Xs, method, args.perplexity, args.n_iter, 42)
     print(f"[PROJ] done: {proj_desc}")
 
     # ---- plot ----
     colors = discrete_colors(n_codes)
-    out = args.output or f"debug_embeddings/{args.method}_user_sid{args.layer}_{args.category}.png"
+    out = args.output or f"debug_embeddings/{method}_user_sid{args.layer}_{args.category}.png"
     Path(out).parent.mkdir(parents=True, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(11, 9), dpi=150)
@@ -236,8 +244,8 @@ def main():
             rasterized=ys.size > 5000,      # keep the PNG light for big N
         )
 
-    ax.set_xlabel(f"{args.method.upper()} 1", fontsize=14)
-    ax.set_ylabel(f"{args.method.upper()} 2", fontsize=14)
+    ax.set_xlabel(f"{method.upper()} 1", fontsize=14)
+    ax.set_ylabel(f"{method.upper()} 2", fontsize=14)
     ax.set_title(
         f"{args.category} user vectors  |  color = layer-{args.layer} user SID "
         f"(K={n_codes}, N={ys.size})", fontsize=13)
