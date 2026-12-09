@@ -119,11 +119,11 @@ class CSA(AbstractModel):
         n_user_tokens = int(config.get('n_user_tokens', 6))
         kv_dim = num_kv_heads * (config['n_embd'] // config['n_head'])
 
-        # mlora_last_layer_only=true  -> only the final transformer layer gets
-        # MLoRA adapters; all earlier layers use vanilla attention.
-        # mlora_last_layer_only=false (default) -> every layer gets adapters.
+        # mlora_last_layer_only=true (default) -> only the final transformer
+        # layer gets MLoRA adapters; all earlier layers use vanilla attention.
+        # mlora_last_layer_only=false -> every layer gets adapters.
         mlora_last_layer_only = _as_bool(
-            config.get('mlora_last_layer_only', False), False)
+            config.get('mlora_last_layer_only', True), True)
         n_layers = len(self.gpt2.h)
 
         for layer_idx, blk in enumerate(self.gpt2.h):
