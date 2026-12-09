@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Dump the RQ-VAE encoder latent z_e that Sinkhorn used for SID assignment.
+
+The encoder output z_e (shape [N, latent_dim]) is the exact vector that
+``generate_codebook_sinkhorn`` passes to ``sinkhorn_assign`` for layer-0.
+Saving it lets you visualise whether the 32 Sinkhorn crowds are separable
+in the space the codebook actually operates in.
+
+Outputs (written to --out-dir / autodl-tmp path when available)
+------
+    user_latent_z{d}d.npy           float32  [N, latent_dim]  (default 256)
+    user_latent_z{d}d_user_ids.json list[str]  aligned with the .npy rows
+
+Row alignment
+-----------
+Rows are produced by ``train_rqvae_user_sid.load_user_matrix`` with
+``drop_pad_row=True`` (same as training), so row i == user_ids[i] ==
+a key in ``codebook-user-sinkhorn.json``.
+
+Example
+-------
+    python3 dump_user_latent.py --category Sports_and_Outdoors
+
+    # explicit paths
+    python3 dump_user_latent.py \\
+        --category Toys_and_Games \\
+        --ckpt /root/autodl-tmp/SCRec_runs/ckpt/Toys_and_Games/rqvae/rqvae-Toys_and_Games-user-sinkhorn.pth \\
+        --out-dir /root/autodl-tmp/SCRec_runs/latent
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+from torch.utils.data import DataLoader, TensorDataset
+from tqdm import tqdm
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from quantization.rqvae.rqvae_sinkhorn import SinkhornRQVAE  # noqa: E402
+from train_rqvae_user_sid import load_user_matrix, resolve_input  # noqa: E402
+
+
+# ------------------------------------------------------------------ helpers
+
+def _default_out_dir(category: str) -> Path:
+    """Prefer the data disk when available, fall back to cache/."""
+    autodl = Path("/root/autodl-tmp/SCRec_latent")
+    if autodl.parent.exists():          # /root/autodl-tmp exists → data disk
+        return autodl
+    return Path("cache") / "AmazonReviews2014" / category / "processed"
+
+
+def _default_ckpt(category: str) -> Path:
+    autodl = Path(f"/root/autodl-tmp/SCRec_runs/ckpt/{category}/rqvae")
+    local = Path("ckpt") / category / "rqvae"
+    for base in (autodl, local):
+        cand = base / f"rqvae-{category}-user-sinkhorn.pth"
+        if cand.exists():
+            return cand
+    # caller will report missing
+    return local / f"rqvae-{category}-user-sinkhorn.pth"
+
+
+# ---------------------------------------------------------------------- main
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Dump Sinkhorn RQ-VAE encoder latent z_e for user vectors."
+    )
+    parser.add_argument("--category", type=str, default="Beauty")
+    parser.add_argument(
+        "--config", type=str,
+        default="quantization/rqvae_user_sinkhorn_config.yaml",
+        help="YAML config used during training (must match ckpt architecture)."
+    )
+    parser.add_argument("--ckpt", type=str, default=None,
+                        help="Path to .pth checkpoint.  Auto-detected if omitted.")
+    parser.add_argument("--input", type=str, default=None,
+                        help="user_pca_embeddings_{d}d.npy or user_embeddings.json. "
+                             "Auto-detected if omitted.")
+    parser.add_argument("--out-dir", type=str, default=None,
+                        help="Directory to write .npy and .json.  "
+                             "Defaults to /root/autodl-tmp/SCRec_latent or cache/.")
+    parser.add_argument("--batch-size", type=int, default=4096)
+    parser.add_argument("--device", type=str, default=None,
+                        help="e.g. 'cuda:0' or 'cpu'.  Auto-detected if omitted.")
+    args = parser.parse_args()
+
+    # ── config ──────────────────────────────────────────────────────────────
+    with open(args.config, "r", encoding="utf-8") as f:
+        full_cfg = yaml.safe_load(f)
+    cfg = full_cfg["RQ-VAE"]
+    category = args.category
+    pca_dim = int(full_cfg.get("data_processing", {}).get("pca_dim", 512) or 512)
+
+    # ── paths ───────────────────────────────────────────────────────────────
+    ckpt_path = Path(args.ckpt) if args.ckpt else _default_ckpt(category)
+    if not ckpt_path.exists():
+        raise SystemExit(f"[ERROR] checkpoint not found: {ckpt_path}\n"
+                         f"        pass --ckpt explicitly or train first.")
+
+    out_dir = Path(args.out_dir) if args.out_dir else _default_out_dir(category)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    latent_dim = int(cfg["latent_dim"])
+    out_npy = out_dir / f"user_latent_z{latent_dim}d.npy"
+    out_ids = out_dir / f"user_latent_z{latent_dim}d_user_ids.json"
+
+    # ── device ──────────────────────────────────────────────────────────────
+    if args.device:
+        device = torch.device(args.device)
+    elif torch.cuda.is_available():
+        device = torch.device("cuda:0")
+    else:
+        device = torch.device("cpu")
+
+    print(f"[SETUP] category={category}  device={device}")
+    print(f"[SETUP] ckpt   : {ckpt_path}")
+    print(f"[SETUP] out_dir: {out_dir}")
+
+    # ── data (same loading path as training, preserves row alignment) ───────
+    input_path = resolve_input(category, args.input, pca_dim)
+    drop_pad_row = full_cfg.get("data_processing", {}).get("drop_pad_row", True)
+    print(f"[DATA ] input  : {input_path}")
+    user_ids, x = load_user_matrix(input_path, category, drop_pad_row=drop_pad_row)
+    print(f"[DATA ] matrix : {x.shape}  users={len(user_ids)}")
+    if len(user_ids) != x.shape[0]:
+        raise SystemExit("[ERROR] user id / embedding count mismatch")
+
+    # ── model ───────────────────────────────────────────────────────────────
+    code_book_sizes = cfg["code_book_sizes"]
+    if isinstance(code_book_sizes, int):
+        code_shape = [code_book_sizes] * int(cfg["num_layers"])
+    else:
+        code_shape = list(code_book_sizes)
+
+    model = SinkhornRQVAE(
+        input_size=x.shape[1],
+        hidden_sizes=list(cfg["hidden_dim"]),
+        latent_size=latent_dim,
+        num_levels=int(cfg["num_layers"]),
+        code_book_sizes=code_shape,
+        dropout=float(cfg["dropout"]),
+        decay=0.99,
+        loss_type="mse",
+        latent_loss_weight=float(cfg["beta"]),
+        capacity_ratio=float(cfg.get("capacity_ratio", 1.2)),
+        n_iters=int(cfg.get("sinkhorn_iters", 5)),
+        tau=float(cfg.get("sinkhorn_tau", 0.1)),
+    ).to(device)
+    model.load_state_dict(torch.load(str(ckpt_path), map_location=device))
+    model.eval()
+    print(f"[MODEL] loaded  latent_dim={latent_dim}  layers={len(code_shape)}")
+
+    # ── encode: z_e = encoder(x) ────────────────────────────────────────────
+    loader = DataLoader(
+        TensorDataset(torch.from_numpy(x)),
+        batch_size=args.batch_size,
+        shuffle=False,
+    )
+    z_chunks = []
+    with torch.no_grad():
+        for (batch,) in tqdm(loader, desc="  Encoding z_e"):
+            z_chunks.append(model.encode(batch.to(device)).cpu())
+    z = torch.cat(z_chunks).numpy().astype(np.float32)   # [N, latent_dim]
+    print(f"[ENCODE] z shape: {z.shape}")
+
+    # ── save ────────────────────────────────────────────────────────────────
+    np.save(str(out_npy), z)
+    with open(str(out_ids), "w", encoding="utf-8") as f:
+        json.dump(user_ids, f)
+
+    print(f"[SAVE] vectors : {out_npy}  ({z.nbytes / 1e6:.1f} MB)")
+    print(f"[SAVE] user ids: {out_ids}")
+    print(f"[DONE] rows align with codebook-user-sinkhorn.json keys")
+
+
+if __name__ == "__main__":
+    main()

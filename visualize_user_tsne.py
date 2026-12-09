@@ -4,25 +4,31 @@
 
 Data sources
 ------------
+--space raw (default)
     cache/AmazonReviews2014/{category}/processed/
         user_pca_embeddings_{d}d.npy   (preferred, row 0 = zero [PAD] row)
         user_embeddings.sent_emb + user_embeddings_meta.json  (fallback)
         id_mapping.json                (id2user, index 0 = '[PAD]')
-    cache/AmazonReviews2014/{category}/codebook/
-        codebook-user-sinkhorn.json    ({user_asin: [c0, ..., c5]})
+
+--space latent
+    <latent-dir>/user_latent_z{d}d.npy           float32  [N, latent_dim=256]
+    <latent-dir>/user_latent_z{d}d_user_ids.json list[str] aligned with .npy
+    (produced by dump_user_latent.py)
+    codebook-user-sinkhorn.json is still read for SID labels.
 
 Row alignment: row `i` of the vector matrix == user id `i` == `id2user[i]`.
-The first SID digit (`--layer 0`) is the 32-way crowd key used by MLoRA, so the
-default figure is a sanity check of whether Sinkhorn's 32 crowds are already
-separable in the raw user-vector space.
+The first SID digit (`--layer 0`) is the 32-way crowd key used by MLoRA.
 
 Example
 -------
-    python3 visualize_user_tsne.py --category Beauty --layer 0 --per-class 400
-    # -> debug_embeddings/tsne_user_sid0_Beauty.png (+ *_coords.npz)
+    # raw 512-d text vectors (default)
+    python3 visualize_user_tsne.py --category Sports_and_Outdoors --layer 0 --per-class 400
 
-    python3 visualize_user_tsne.py --use-umap 1 --category Beauty --layer 0
-    # -> debug_embeddings/umap_user_sid0_Beauty.png
+    # Sinkhorn latent space (256-d z_e)
+    python3 visualize_user_tsne.py --space latent --category Sports_and_Outdoors --layer 0 --per-class 400
+
+    # UMAP on latent space
+    python3 visualize_user_tsne.py --space latent --use-umap 1 --category Sports_and_Outdoors --layer 0
 """
 
 import argparse
@@ -36,6 +42,48 @@ import numpy as np
 
 
 # --------------------------------------------------------------------------- io
+
+def _default_latent_dir(category: str) -> Path:
+    """Prefer data disk when available, fall back to cache/."""
+    autodl = Path("/root/autodl-tmp/SCRec_latent")
+    if autodl.parent.exists():
+        return autodl
+    return Path("cache") / "AmazonReviews2014" / category / "processed"
+
+
+def load_latent_matrix(category: str, latent_dir: str | None, latent_dim: int):
+    """Load z_e produced by dump_user_latent.py.
+
+    Returns (matrix [N, D], user_ids list[str], source description).
+    Row i == user_ids[i] == a key in codebook-user-sinkhorn.json.
+    """
+    base = Path(latent_dir) if latent_dir else _default_latent_dir(category)
+    npy = base / f"user_latent_z{latent_dim}d.npy"
+    ids_path = base / f"user_latent_z{latent_dim}d_user_ids.json"
+
+    # fall back to any user_latent_z*d.npy in the same directory
+    if not npy.exists():
+        cands = sorted(base.glob("user_latent_z*d.npy"))
+        if cands:
+            npy = cands[0]
+            dim_str = npy.stem.replace("user_latent_z", "").replace("d", "")
+            ids_path = base / f"user_latent_z{dim_str}d_user_ids.json"
+
+    if not npy.exists():
+        raise SystemExit(
+            f"[ERROR] latent file not found in {base}\n"
+            f"        run: python3 dump_user_latent.py --category {category}"
+        )
+    if not ids_path.exists():
+        raise SystemExit(
+            f"[ERROR] user-id file not found: {ids_path}\n"
+            f"        run: python3 dump_user_latent.py --category {category}"
+        )
+
+    matrix = np.load(str(npy))
+    user_ids = json.loads(ids_path.read_text(encoding="utf-8"))
+    return matrix, user_ids, str(npy)
+
 
 def load_user_matrix(category: str, cache_dir: str, vec_dim: int):
     """Return (matrix [n_rows, D], source description)."""
@@ -160,8 +208,17 @@ def main():
                         default="codebook-user-sinkhorn.json")
     parser.add_argument("--layer", type=int, default=0,
                         help="Which SID digit to use as the color (0 = 32 crowds).")
+    # --space controls which vector space to project
+    parser.add_argument("--space", type=str, default="raw", choices=["raw", "latent"],
+                        help="'raw' = user_pca_embeddings (512d text vectors, default); "
+                             "'latent' = z_e from dump_user_latent.py (256d RQ-VAE encoder).")
     parser.add_argument("--vec-dim", type=int, default=512,
-                        help="Prefer user_pca_embeddings_{d}d.npy")
+                        help="For --space raw: prefer user_pca_embeddings_{d}d.npy")
+    parser.add_argument("--latent-dim", type=int, default=256,
+                        help="For --space latent: prefer user_latent_z{d}d.npy")
+    parser.add_argument("--latent-dir", type=str, default=None,
+                        help="For --space latent: directory with the .npy+.json from "
+                             "dump_user_latent.py. Auto-detected if omitted.")
     parser.add_argument("--method", type=str, default="tsne", choices=["tsne", "umap"],
                         help="Projection backend. Prefer --use-umap for the 1/0 switch.")
     parser.add_argument("--use-umap", type=int, default=0, choices=[0, 1],
@@ -185,41 +242,91 @@ def main():
     method = "umap" if args.use_umap else args.method
     rng = np.random.default_rng(42)
 
-    # ---- load ----
-    X, vec_src = load_user_matrix(args.category, args.cache_dir, args.vec_dim)
-    codes, cb_src, n_missing, n_bad_len = load_layer_codes(
-        args.category, args.cache_dir, args.codebook_name, args.layer)
-    print(f"[DATA] user vectors {X.shape} <- {vec_src}")
-    print(f"[DATA] SID codebook <- {cb_src} "
-          f"(missing={n_missing}, bad_len={n_bad_len})")
+    # ---- load vectors depending on --space ----
+    if args.space == "latent":
+        X_full, latent_user_ids, vec_src = load_latent_matrix(
+            args.category, args.latent_dir, args.latent_dim)
+        # For latent space the row order is already aligned to codebook keys;
+        # we build a code array indexed by position in latent_user_ids rather
+        # than by id_mapping row number so we avoid any id_mapping dependency.
+        cb_path = (Path(args.cache_dir) / "AmazonReviews2014" / args.category
+                   / "codebook" / args.codebook_name)
+        if not cb_path.exists():
+            raise SystemExit(
+                f"[ERROR] user SID codebook not found: {cb_path}\n"
+                f"        run: python3 train_rqvae_user_sid_sinkhorn.py --category {args.category}"
+            )
+        codebook = json.loads(cb_path.read_text(encoding="utf-8"))
+        # Build codes aligned with latent_user_ids
+        raw_codes_latent = np.full(len(latent_user_ids), -1, dtype=np.int64)
+        n_missing = n_bad = 0
+        for i, asin in enumerate(latent_user_ids):
+            entry = codebook.get(asin)
+            if entry is None:
+                n_missing += 1
+                continue
+            if len(entry) <= args.layer:
+                n_bad += 1
+                continue
+            raw_codes_latent[i] = int(entry[args.layer])
+        print(f"[DATA] latent vectors {X_full.shape} <- {vec_src}")
+        print(f"[DATA] SID codebook   <- {cb_path} "
+              f"(missing={n_missing}, bad_len={n_bad})")
 
-    if X.shape[0] != codes.shape[0]:
-        raise SystemExit(
-            f"[ERROR] row count mismatch: vectors {X.shape[0]} vs id2user {codes.shape[0]}")
+        # filter: no SID or zero vector (zero rows were already dropped by dump_user_latent)
+        keep = (raw_codes_latent >= 0) & (np.abs(X_full).sum(axis=1) > 0)
+        idx_latent = np.where(keep)[0]
+        print(f"[FILTER] keep {idx_latent.size}/{X_full.shape[0]} latent users")
+        if idx_latent.size < 10:
+            raise SystemExit("[ERROR] fewer than 10 plottable users in latent space")
 
-    # ---- filter: [PAD], users without SID, users with an all-zero vector ----
-    uid = np.arange(X.shape[0])
-    keep = (uid > 0) & (codes >= 0) & (np.abs(X).sum(axis=1) > 0)
-    idx = uid[keep]
-    print(f"[FILTER] keep {idx.size}/{X.shape[0]} users "
-          f"(dropped {X.shape[0] - idx.size}: [PAD] / no SID / zero vector)")
-    if idx.size < 10:
-        raise SystemExit("[ERROR] fewer than 10 plottable users; nothing to visualize")
+        idx_latent = subsample_per_class(idx_latent, raw_codes_latent, args.per_class, rng)
+        if args.max_points > 0 and idx_latent.size > args.max_points:
+            idx_latent = np.sort(rng.choice(idx_latent, size=args.max_points, replace=False))
 
-    idx = subsample_per_class(idx, codes, args.per_class, rng)
-    if args.max_points > 0 and idx.size > args.max_points:
-        idx = np.sort(rng.choice(idx, size=args.max_points, replace=False))
+        Xs = np.asarray(X_full[idx_latent], dtype=np.float32)
+        ys = raw_codes_latent[idx_latent]
+        idx = idx_latent          # used only for saving coords
+        codes_for_stats = raw_codes_latent
+    else:
+        # ---- raw 512-d text vectors (original behaviour) ----
+        X_full, vec_src = load_user_matrix(args.category, args.cache_dir, args.vec_dim)
+        codes, cb_src, n_missing, n_bad_len = load_layer_codes(
+            args.category, args.cache_dir, args.codebook_name, args.layer)
+        print(f"[DATA] user vectors {X_full.shape} <- {vec_src}")
+        print(f"[DATA] SID codebook <- {cb_src} "
+              f"(missing={n_missing}, bad_len={n_bad_len})")
 
-    Xs = np.asarray(X[idx], dtype=np.float32)
-    ys = codes[idx]
+        if X_full.shape[0] != codes.shape[0]:
+            raise SystemExit(
+                f"[ERROR] row count mismatch: vectors {X_full.shape[0]} vs id2user {codes.shape[0]}")
+
+        uid = np.arange(X_full.shape[0])
+        keep = (uid > 0) & (codes >= 0) & (np.abs(X_full).sum(axis=1) > 0)
+        idx = uid[keep]
+        print(f"[FILTER] keep {idx.size}/{X_full.shape[0]} users "
+              f"(dropped {X_full.shape[0] - idx.size}: [PAD] / no SID / zero vector)")
+        if idx.size < 10:
+            raise SystemExit("[ERROR] fewer than 10 plottable users; nothing to visualize")
+
+        idx = subsample_per_class(idx, codes, args.per_class, rng)
+        if args.max_points > 0 and idx.size > args.max_points:
+            idx = np.sort(rng.choice(idx, size=args.max_points, replace=False))
+
+        Xs = np.asarray(X_full[idx], dtype=np.float32)
+        ys = codes[idx]
+        codes_for_stats = codes
     if args.normalize:
         Xs = Xs / np.maximum(np.linalg.norm(Xs, axis=1, keepdims=True), 1e-12)
         print("[PREP] L2-normalized user vectors")
+        print("       NOTE: Sinkhorn uses Euclidean distance; for latent space "
+              "normalize only for comparison, not as default.")
 
     n_codes = int(ys.max()) + 1
     counts = np.bincount(ys, minlength=n_codes)
     print(f"[SID ] layer={args.layer}  codes={n_codes}  points={ys.size}  "
           f"per-code min/max/median={counts.min()}/{counts.max()}/{int(np.median(counts))}")
+    print(f"[PROJ] space={args.space}  dim={Xs.shape[1]}  method={method}")
 
     # ---- project ----
     print(f"[PROJ] {method} on {Xs.shape} ...")
@@ -228,7 +335,7 @@ def main():
 
     # ---- plot ----
     colors = discrete_colors(n_codes)
-    out = args.output or f"debug_embeddings/{method}_user_sid{args.layer}_{args.category}.png"
+    out = args.output or f"debug_embeddings/{method}_user_{args.space}_sid{args.layer}_{args.category}.png"
     Path(out).parent.mkdir(parents=True, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(11, 9), dpi=150)
@@ -247,7 +354,7 @@ def main():
     ax.set_xlabel(f"{method.upper()} 1", fontsize=14)
     ax.set_ylabel(f"{method.upper()} 2", fontsize=14)
     ax.set_title(
-        f"{args.category} user vectors  |  color = layer-{args.layer} user SID "
+        f"{args.category} user vectors [{args.space}]  |  color = layer-{args.layer} user SID "
         f"(K={n_codes}, N={ys.size})", fontsize=13)
     ax.grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
     if not args.no_legend:
