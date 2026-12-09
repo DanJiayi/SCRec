@@ -10,14 +10,21 @@
 #   crowd_info_weight in {0.01, 0.03}
 #   crowd_orth_weight in {0.01, 0.1}
 #
+# MLoRA placement: this script always passes --mlora_last_layer_only=true, i.e.
+# adapters live on the LAST transformer layer only (Q and V projections).
+# The earlier all-layers sweep used the same result file; every row/log here
+# carries a "_ll" tag suffix so the two sweeps coexist without overwriting.
+#
 # Usage
 #   bash run_grid_crowd_toys.sh                      # single GPU, all 48
 #   GPU_ID=1 bash run_grid_crowd_toys.sh              # pick the GPU
 #   SHARD_N=3 SHARD_IDX=0 bash run_grid_crowd_toys.sh # shard 0 of 3 (parallel)
+#   MLORA_LAST_LAYER_ONLY=false bash run_grid_crowd_toys.sh  # reproduce the
+#       old all-layers sweep into a separate ".all" tag namespace
 #
-# Every finished combo is appended to $result_file, and combos that already
-# produced a "Test Results" line are skipped on re-run, so the sweep is
-# resumable after an interruption.
+# Every finished combo is APPENDED to $result_file (never truncated), and
+# combos that already produced a "Test Results" line are skipped on re-run,
+# so the sweep is resumable after an interruption.
 #
 # NOTE: `set -e` is deliberately NOT used - one failing combo must not abort
 # the remaining 47. Failures are recorded and retried on the next invocation.
@@ -30,6 +37,21 @@ dataset_args="--n_codebook=16 --code_weight_tau=2.0"
 
 log_dir="logs_grid/crowd_mlora/${category}"
 result_file="grid_test_results_crowd_mlora_${category}.txt"
+
+# ── MLoRA placement ─────────────────────────────────────────────────────────
+# true  -> adapters on the last transformer layer only (this sweep's default)
+# false -> adapters on every layer (the original all-layers sweep)
+mlora_last_layer_only="${MLORA_LAST_LAYER_ONLY:-true}"
+
+# Tag suffix: keeps this sweep's rows and per-combo logs from colliding with
+# rows/logs already present in $result_file / $log_dir. The all-layers sweep
+# has no suffix; the last-layer-only sweep appends "_ll" (or ".all" when
+# MLORA_LAST_LAYER_ONLY=false is used to re-run the all-layers variant).
+if [[ "${mlora_last_layer_only}" == "true" ]]; then
+  TAG_SUFFIX="${TAG_SUFFIX:-_ll}"
+else
+  TAG_SUFFIX="${TAG_SUFFIX:-.all}"
+fi
 
 # Sharding for multi-GPU: run in parallel with SHARD_IDX=0,1,...,SHARD_N-1
 gpu_id="${GPU_ID:-0}"
@@ -66,7 +88,7 @@ for rank in 4 8 16; do
             continue
           fi
 
-          tag="r${rank}_a${alpha}_b${bal}_i${info}_o${orth}"
+          tag="r${rank}_a${alpha}_b${bal}_i${info}_o${orth}${TAG_SUFFIX}"
 
           # Resume: only skip a combo that actually produced a Test Results line.
           # FAILED / NO_TEST_RESULT entries are retried.
@@ -84,6 +106,7 @@ for rank in 4 8 16; do
               --lr=0.01 \
               --temperature=0.03 \
               ${dataset_args} \
+              --mlora_last_layer_only="${mlora_last_layer_only}" \
               --adapter_rank="${rank}" \
               --adapter_alpha="${alpha}" \
               --crowd_bal_weight="${bal}" \
@@ -106,22 +129,39 @@ for rank in 4 8 16; do
   done
 done
 
-# ── Summary sorted by ndcg@10 (best first) ──────────────────────────────────
+# ── Summary ─────────────────────────────────────────────────────────────────
+# The result file accumulates every sweep that shares this dataset, so rank
+# rows twice: once for THIS sweep (tag suffix ${TAG_SUFFIX}) and once for
+# everything in the file (all sweeps), to make last-layer vs all-layers
+# comparisons direct.
+rank_rows() {  # stdin: result rows -> "ndcg \t row", sorted best-first
+  awk 'match($0, /ndcg@10.: [0-9.]+/) {
+         v = substr($0, RSTART, RLENGTH); sub(/.*: /, "", v);
+         printf "%.6f\t%s\n", v, $0
+       }' | sort -rn
+}
+
 echo ""
-echo "==== ${category}: summary sorted by ndcg@10 (shard ${shard_idx}/${shard_n}) ===="
-if grep -q "Test Results" "$result_file"; then
-  awk 'match($0, /ndcg@10.: [0-9.]+/) {
-         v = substr($0, RSTART, RLENGTH); sub(/.*: /, "", v);
-         printf "%.6f\t%s\n", v, $0
-       }' "$result_file" | sort -rn | cut -f2- | head -n 10
+echo "==== ${category}: THIS sweep (tag suffix '${TAG_SUFFIX}', shard ${shard_idx}/${shard_n}) ===="
+this_rows=$(grep "^combo=" "$result_file" | grep -F "${TAG_SUFFIX} |" || true)
+if [[ -n "$this_rows" ]]; then
+  printf '%s\n' "$this_rows" | rank_rows | cut -f2- | head -n 10
   echo ""
-  echo "Best:"
-  awk 'match($0, /ndcg@10.: [0-9.]+/) {
-         v = substr($0, RSTART, RLENGTH); sub(/.*: /, "", v);
-         printf "%.6f\t%s\n", v, $0
-       }' "$result_file" | sort -rn | head -n 1
+  echo "Best (this sweep):"
+  printf '%s\n' "$this_rows" | rank_rows | head -n 1 | cut -f2-
+else
+  echo "(no Test Results recorded yet for suffix '${TAG_SUFFIX}')"
+fi
+
+echo ""
+echo "==== ${category}: ALL sweeps in ${result_file} ===="
+if grep -q "Test Results" "$result_file"; then
+  rank_rows < "$result_file" | cut -f2- | head -n 10
+  echo ""
+  echo "Best (all sweeps):"
+  rank_rows < "$result_file" | head -n 1 | cut -f2-
 else
   echo "(no Test Results recorded yet in ${result_file})"
 fi
 echo ""
-echo "Done. Logs in ${log_dir}, results in ${result_file}"
+echo "Done. Logs in ${log_dir}, results appended to ${result_file}"

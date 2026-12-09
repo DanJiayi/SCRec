@@ -51,7 +51,7 @@ class CSAAttention(nn.Module):
     Args:
         d_model:      model hidden dim (n_embd)
         layer_idx:    index of the block this attention lives in
-        use_mlora:    enable per-crowd LoRA adapters on QKV
+        use_mlora:    enable per-crowd LoRA adapters on Q and V (not K)
         use_user_kv:  enable appending global user K/V
         num_crowds:   number of crowd partitions (user SID digit-0 vocab)
         adapter_rank: LoRA rank r
