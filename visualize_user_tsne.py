@@ -355,9 +355,6 @@ def main():
 
     ax.set_xlabel(f"{method.upper()} 1", fontsize=14)
     ax.set_ylabel(f"{method.upper()} 2", fontsize=14)
-    ax.set_title(
-        f"{args.category} user vectors [{args.space}]  |  color = layer-{args.layer} user SID "
-        f"(K={n_codes}, N={ys.size})", fontsize=13)
     ax.grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
     if args.legend:
         ax.legend(fontsize=7, ncol=4, markerscale=1.6, frameon=True,
