@@ -97,14 +97,14 @@ class CSAAttention(nn.Module):
         self.v_proj = nn.Linear(d_model, self.kv_dim)
         self.out_proj = nn.Linear(d_model, d_model)
 
-        # ---- per-crowd LoRA adapters ----
+        # ---- per-crowd LoRA adapters (Q and V only) ----
         # A ~ N(0, 0.01); B = 0  =>  delta == 0 at init (strict no-op start)
+        # K is intentionally excluded: LoRA paper Table 5 shows Wq+Wv > Wq+Wk+Wv
+        # and dropping K halves the KV adapter parameter count.
         if self.use_mlora:
             r = int(adapter_rank)
             self.lora_q_A = nn.Parameter(torch.randn(self.num_crowds, d_model, r) * 0.01)
             self.lora_q_B = nn.Parameter(torch.zeros(self.num_crowds, r, d_model))
-            self.lora_k_A = nn.Parameter(torch.randn(self.num_crowds, d_model, r) * 0.01)
-            self.lora_k_B = nn.Parameter(torch.zeros(self.num_crowds, r, self.kv_dim))
             self.lora_v_A = nn.Parameter(torch.randn(self.num_crowds, d_model, r) * 0.01)
             self.lora_v_B = nn.Parameter(torch.zeros(self.num_crowds, r, self.kv_dim))
 
@@ -175,11 +175,10 @@ class CSAAttention(nn.Module):
         k = self.k_proj(hidden_states)           # [B, T, kv_dim]
         v = self.v_proj(hidden_states)           # [B, T, kv_dim]
 
-        # ---- MLoRA deltas (per-crowd) ----
+        # ---- MLoRA deltas (per-crowd, Q and V only) ----
         crowd = self._crowd
         if self.use_mlora and crowd is not None:
             q = q + self._lora_delta(hidden_states, self.lora_q_A, self.lora_q_B, crowd)
-            k = k + self._lora_delta(hidden_states, self.lora_k_A, self.lora_k_B, crowd)
             v = v + self._lora_delta(hidden_states, self.lora_v_A, self.lora_v_B, crowd)
 
         # ---- split heads (works for any sequence length) ----

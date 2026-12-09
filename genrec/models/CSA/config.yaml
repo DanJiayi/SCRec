@@ -85,6 +85,10 @@ num_kv_heads: 4
 # LoRA adapter rank and scaling
 adapter_rank: 8
 adapter_alpha: 16.0
+# mlora_last_layer_only: false (default) = all layers get MLoRA adapters.
+# Set to true to restrict adapters to the final transformer layer only
+# (halves adapter params from 917K to 459K with n_layer=2).
+mlora_last_layer_only: false
 # Number of user SID digits / global K/V tokens per user
 n_user_tokens: 6
 # Extra global K/V tokens (appended after the 6 SID tokens when enabled)
