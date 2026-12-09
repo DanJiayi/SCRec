@@ -233,7 +233,8 @@ def main():
                         help="L2-normalize user vectors before projecting.")
     parser.add_argument("--point-size", type=float, default=12.0)
     parser.add_argument("--alpha", type=float, default=0.85)
-    parser.add_argument("--no-legend", action="store_true")
+    parser.add_argument("--legend", action="store_true",
+                        help="Draw the 32-entry legend (default: off for a cleaner plot).")
     parser.add_argument("--output", type=str, default=None,
                         help="Default: debug_embeddings/{method}_user_sid{layer}_{category}.png")
     args = parser.parse_args()
@@ -270,6 +271,7 @@ def main():
                 continue
             raw_codes_latent[i] = int(entry[args.layer])
         print(f"[DATA] latent vectors {X_full.shape} <- {vec_src}")
+        cb_src = str(cb_path)
         print(f"[DATA] SID codebook   <- {cb_path} "
               f"(missing={n_missing}, bad_len={n_bad})")
 
@@ -357,7 +359,7 @@ def main():
         f"{args.category} user vectors [{args.space}]  |  color = layer-{args.layer} user SID "
         f"(K={n_codes}, N={ys.size})", fontsize=13)
     ax.grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
-    if not args.no_legend:
+    if args.legend:
         ax.legend(fontsize=7, ncol=4, markerscale=1.6, frameon=True,
                   framealpha=0.9, loc="best", title=f"layer-{args.layer} code")
     fig.tight_layout()
