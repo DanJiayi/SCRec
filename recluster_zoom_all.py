@@ -120,31 +120,32 @@ def load_layer0(args):
 
 # ------------------------------------------------------------- re-cluster
 
-def balanced_recluster(R: np.ndarray, K: int, n_iters: int, tau: float,
+def balanced_recluster(points: np.ndarray, K: int, n_iters: int, tau: float,
                        capacity_ratio: float, seed: int, device) -> np.ndarray:
     """KMeans centroids + Sinkhorn capacity-constrained assignment.
 
-    Returns labels [n] (some clusters may be under-filled, never over cap).
+    ``points`` is whatever space we cluster in: [n, D] high-dim residuals or
+    [n, 2] t-SNE coordinates.  Returns labels [n] (never over cap).
     """
     km = KMeans(n_clusters=K, n_init=10, random_state=seed)
-    km.fit(R)
+    km.fit(points)
     centroids = km.cluster_centers_                     # [K, D]
 
     # squared euclidean distance matrix [n, K] (same metric as training)
-    R_t = torch.from_numpy(R).to(device)
+    P_t = torch.from_numpy(points.astype(np.float32)).to(device)
     C_t = torch.from_numpy(centroids).float().to(device)
-    d = torch.cdist(R_t, C_t, p=2).pow(2)               # [n, K]
+    d = torch.cdist(P_t, C_t, p=2).pow(2)               # [n, K]
 
     labels = sinkhorn_assign(
         d, n_iters=n_iters, tau=tau, capacity_ratio=capacity_ratio)
     return labels.cpu().numpy()
 
 
-def knn_purity_256d(R: np.ndarray, y: np.ndarray, k: int = 10) -> float:
+def knn_purity(points: np.ndarray, y: np.ndarray, k: int = 10) -> float:
     if len(np.unique(y)) < 2:
         return 0.0
-    nn = NearestNeighbors(n_neighbors=k + 1).fit(R)
-    _, ind = nn.kneighbors(R)
+    nn = NearestNeighbors(n_neighbors=k + 1).fit(points)
+    _, ind = nn.kneighbors(points)
     return float((y[ind[:, 1:]] == y[:, None]).mean())
 
 
@@ -177,6 +178,15 @@ def main():
     parser.add_argument("--use-umap", type=int, default=0, choices=[0, 1])
     parser.add_argument("--perplexity", type=float, default=30.0)
     parser.add_argument("--n-iter", type=int, default=1000)
+    parser.add_argument("--cluster-in", type=str, default="highdim",
+                        choices=["highdim", "2d"],
+                        help="'highdim' = cluster the D-dim vectors (structural "
+                             "probe); '2d' = cluster the t-SNE coordinates "
+                             "(visual partition only, labels carry no model "
+                             "meaning).")
+    parser.add_argument("--draw-regions", type=int, default=0,
+                        help="With --cluster-in 2d: draw translucent region "
+                            "backgrounds instead of plain points.")
     parser.add_argument("--point-size", type=float, default=30.0)
     parser.add_argument("--alpha", type=float, default=0.85)
     parser.add_argument("--seed", type=int, default=42)
@@ -210,7 +220,8 @@ def main():
           f"/{max(sizes[c] for c in crowds)}")
     cap = int(np.ceil(args.capacity_ratio * min(sizes[c] for c in crowds) / args.K))
     print(f"[CONF ] recluster K={args.K}  cap≈{cap}  iters={args.sinkhorn_iters}  "
-          f"tau={args.tau}  metric=squared-euclidean (matches training)")
+          f"tau={args.tau}  metric=squared-euclidean (matches training)  "
+          f"cluster-in={args.cluster-in if False else args.cluster_in}")
 
     n = len(crowds)
     n_row = n_col = int(np.ceil(np.sqrt(n)))
@@ -223,7 +234,8 @@ def main():
     palette = zoom_palette()
     n_marker = len(ZOOM_MARKERS)
     report = {}
-    out_prefix = f"recluster_zoom_{args.space}{args.residual_layer}_K{args.K}_{args.category}"
+    suffix = f"{args.space}{args.residual_layer}_K{args.K}_{args.cluster_in}_{args.category}"
+    out_prefix = f"recluster_zoom_{suffix}"
 
     for ax, sid in zip(axes, crowds):
         sub = np.where(l0 == sid)[0]
@@ -231,17 +243,38 @@ def main():
         R = np.asarray(X[sub], dtype=np.float32)
         n_pts = R.shape[0]
 
+        Z, proj_desc = reduce_2d(R, method, args.perplexity, args.n_iter, args.seed)
+
+        # cluster in the requested space (2D or high-dim)
+        cluster_pts = Z.astype(np.float32) if args.cluster_in == "2d" else R
         labels = balanced_recluster(
-            R, args.K, args.sinkhorn_iters, args.tau,
+            cluster_pts, args.K, args.sinkhorn_iters, args.tau,
             args.capacity_ratio, args.seed, device)
         counts = np.bincount(labels, minlength=args.K)
-        purity = knn_purity_256d(R, labels)
+        purity = knn_purity(cluster_pts, labels)
 
-        Z, proj_desc = reduce_2d(R, method, args.perplexity, args.n_iter, args.seed)
         print(f"[PANEL] layer0={sid:<3d} n={n_pts:<5d} "
               f"clusters_used={int((counts > 0).sum())}/{args.K} "
               f"size min/med/max={counts.min()}/{int(np.median(counts))}/{counts.max()} "
-              f"purity256={purity:.3f}  {proj_desc}")
+              f"purity({args.cluster_in})={purity:.3f}  {proj_desc}")
+
+        if args.cluster_in == "2d" and args.draw_regions:
+            # translucent Voronoi-style background per cluster (visual partition)
+            from scipy.spatial import cKDTree
+            xx, yy = np.meshgrid(
+                np.linspace(Z[:, 0].min() - 5, Z[:, 0].max() + 5, 300),
+                np.linspace(Z[:, 1].min() - 5, Z[:, 1].max() + 5, 300))
+            grid = np.column_stack([xx.ravel(), yy.ravel()])
+            _, nearest = cKDTree(Z).query(grid, k=1)
+            grid_labels = labels[nearest].reshape(xx.shape)
+            for code in np.unique(labels):
+                mask = grid_labels == code
+                if not mask.any():
+                    continue
+                ax.contourf(xx, yy, np.where(mask, code, np.nan),
+                            levels=[code - 0.5, code + 0.5],
+                            colors=[palette[code % len(palette)]],
+                            alpha=0.12)
 
         for code in np.unique(labels):
             m = labels == code
@@ -262,7 +295,7 @@ def main():
             "cluster_size_min": int(counts.min()),
             "cluster_size_median": int(np.median(counts)),
             "cluster_size_max": int(counts.max()),
-            "knn_purity_256d": round(purity, 4),
+            "knn_purity_in_cluster_space": round(purity, 4),
         }
         np.savez(f"debug_embeddings/{out_prefix}_sid{sid}_coords.npz",
                  z=Z, code=labels, user_row=sub)
@@ -279,10 +312,15 @@ def main():
         "config": {
             "category": args.category, "space": args.space,
             "residual_layer": args.residual_layer, "K": args.K,
+            "cluster_in": args.cluster_in,
             "sinkhorn_iters": args.sinkhorn_iters, "tau": args.tau,
             "capacity_ratio": args.capacity_ratio, "seed": args.seed,
             "vectors": x_src, "codebook": cb_src,
-            "note": "labels are per-crowd RE-CLUSTERING (not model SID)",
+            "note": ("labels are per-crowd RE-CLUSTERING (not model SID); "
+                     if True else "") + (
+                        "clustered in 2D t-SNE coords -> visual partition only"
+                        if args.cluster_in == "2d" else
+                        "clustered in high-dim vectors -> structural probe"),
         },
         "crowds": report,
     }, indent=2), encoding="utf-8")
