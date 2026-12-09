@@ -4,13 +4,18 @@
 
 The encoder output z_e (shape [N, latent_dim]) is the exact vector that
 ``generate_codebook_sinkhorn`` passes to ``sinkhorn_assign`` for layer-0.
-Saving it lets you visualise whether the 32 Sinkhorn crowds are separable
-in the space the codebook actually operates in.
+Additionally dumps every per-layer residual
+
+    r_d = z_e - sum(q_0 .. q_{d-1})
+
+which is the exact input Sinkhorn sees when assigning layer d (d = 1..L-1).
+Residuals share the same row order as z_e / user_ids.
 
 Outputs (written to --out-dir / autodl-tmp path when available)
 ------
-    user_latent_z{d}d.npy           float32  [N, latent_dim]  (default 256)
-    user_latent_z{d}d_user_ids.json list[str]  aligned with the .npy rows
+    user_latent_z{d}d.npy                       float32 [N, latent_dim]  (z_e)
+    user_residual_before_layer{1..L-1}_{d}d.npy float32 [N, latent_dim]
+    user_latent_z{d}d_user_ids.json             list[str] aligned with rows
 
 Row alignment
 -----------
@@ -172,8 +177,27 @@ def main():
     with torch.no_grad():
         for (batch,) in tqdm(loader, desc="  Encoding z_e"):
             z_chunks.append(model.encode(batch.to(device)).cpu())
-    z = torch.cat(z_chunks).numpy().astype(np.float32)   # [N, latent_dim]
+    z_t = torch.cat(z_chunks)                            # [N, latent_dim] on cpu
+    z = z_t.numpy().astype(np.float32)
     print(f"[ENCODE] z shape: {z.shape}")
+
+    # ── residuals: r_d = z_e - sum(q_0..q_{d-1}) ──────────────────────────
+    # This is EXACTLY the vector Sinkhorn sees when assigning layer d:
+    # generate_codebook_sinkhorn loops  residual -= q_l  after each layer,
+    # so the assignment input of layer d is  z_e - quant_list[d-1]
+    # (quant_list[i] is the *cumulative* quantization after i+1 layers).
+    print("[RESID] quantizing z_e to recover per-layer residuals ...")
+    with torch.no_grad():
+        z_gpu = z_t.to(device)
+        quant_list, _ = model.quantizer.quantize(z_gpu)
+        del z_gpu
+    for d in range(1, len(code_shape)):
+        r = (z_t - quant_list[d - 1].cpu()).numpy().astype(np.float32)
+        r_path = out_dir / f"user_residual_before_layer{d}_{latent_dim}d.npy"
+        np.save(str(r_path), r)
+        print(f"[SAVE] residual (layer-{d} assignment input): {r_path}  "
+              f"({r.nbytes / 1e6:.1f} MB)")
+    del quant_list
 
     # ── save ────────────────────────────────────────────────────────────────
     np.save(str(out_npy), z)

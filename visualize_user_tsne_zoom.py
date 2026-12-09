@@ -16,11 +16,13 @@ reads dump_user_latent.py output whose rows are codebook keys).
 
 Example
 -------
-    python3 visualize_user_tsne_zoom.py --space latent --category Beauty \
+    # zoom panels on the residual that layer-1 Sinkhorn actually consumed
+    python3 visualize_user_tsne_zoom.py --space residual --residual-layer 1 \
+        --category Beauty \
         --codebook-name codebook-user-sinkhorn-Dec-09-2225.json \
         --latent-dir /root/autodl-tmp/SCRec_latent/Beauty-Dec-09-2225 \
         --k 4 --seed 42 --per-class 400
-    # -> debug_embeddings/tsne_user_latent_zoom_layer0_Beauty.png (+ _coords.npz)
+    # -> debug_embeddings/tsne_user_residual_zoom_layer0_Beauty.png (+ _coords.npz)
 """
 
 import argparse
@@ -64,9 +66,22 @@ def zoom_palette(n_colors: int = 16) -> np.ndarray:
 
 def load_two_layers(args):
     """Return (X_full, codes_l0, codes_l1, src) with -1 = missing."""
-    if args.space == "latent":
+    if args.space in ("latent", "residual"):
         X, user_ids, src = load_latent_matrix(
             args.category, args.latent_dir, args.latent_dim)
+        if args.space == "residual":
+            # replace z_e with the residual that layer-`--residual-layer`
+            # Sinkhorn assignment actually consumed
+            base = Path(args.latent_dir) if args.latent_dir else _default_latent_dir(args.category)
+            r_path = base / (f"user_residual_before_layer{args.residual_layer}"
+                             f"_{args.latent_dim}d.npy")
+            if not r_path.exists():
+                raise SystemExit(
+                    f"[ERROR] residual file not found: {r_path}\n"
+                    f"        run: python3 dump_user_latent.py --category {args.category} "
+                    f"(it writes r1..r{args.residual_layer} automatically)")
+            X = np.load(str(r_path))
+            src = str(r_path)
         base = Path(args.cache_dir) / "AmazonReviews2014" / args.category
         cb_path = base / "codebook" / args.codebook_name
         if not cb_path.exists():
@@ -85,7 +100,8 @@ def load_two_layers(args):
         # drop rows without full SID or with an all-zero vector
         keep = (l0 >= 0) & (l1 >= 0) & (np.abs(X).sum(axis=1) > 0)
         X, l0, l1 = X[keep], l0[keep], l1[keep]
-        print(f"[DATA] latent vectors {X.shape} <- {src}")
+        print(f"[DATA] vectors ({args.space}, before-layer-{args.residual_layer}) "
+              f"{X.shape} <- {src}")
         print(f"[DATA] codebook <- {cb_path}")
         return X, l0, l1, src
 
@@ -116,8 +132,14 @@ def main():
     parser.add_argument("--cache-dir", type=str, default="cache")
     parser.add_argument("--codebook-name", type=str,
                         default="codebook-user-sinkhorn.json")
-    parser.add_argument("--space", type=str, default="latent",
-                        choices=["raw", "latent"])
+    parser.add_argument("--space", type=str, default="residual",
+                        choices=["raw", "latent", "residual"],
+                        help="'latent' = z_e (layer-0 assignment input); "
+                             "'residual' = r_d (layer-d assignment input, see "
+                             "--residual-layer); 'raw' = 512-d text vectors.")
+    parser.add_argument("--residual-layer", type=int, default=1,
+                        help="With --space residual: which layer's assignment "
+                             "input to plot (1 = z_e - q_0).")
     parser.add_argument("--vec-dim", type=int, default=512)
     parser.add_argument("--latent-dim", type=int, default=256)
     parser.add_argument("--latent-dir", type=str, default=None)
