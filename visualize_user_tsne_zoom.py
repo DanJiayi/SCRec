@@ -144,6 +144,9 @@ def main():
     parser.add_argument("--latent-dim", type=int, default=256)
     parser.add_argument("--latent-dir", type=str, default=None)
     parser.add_argument("--k", type=int, default=4, help="How many crowds to show.")
+    parser.add_argument("--sids", type=str, default=None,
+                        help="Comma-separated explicit crowd ids (e.g. '3,11,17,28'). "
+                             "Overrides --k/--seed. Pass 'all' for every crowd.")
     parser.add_argument("--seed", type=int, default=42,
                         help="Seed for the random crowd selection.")
     parser.add_argument("--method", type=str, default="tsne", choices=["tsne", "umap"])
@@ -171,27 +174,40 @@ def main():
     n_users = X.shape[0]
     print(f"[FILTER] kept {n_users} users with both SID digits and non-zero vectors")
 
-    # ---- randomly pick k crowds that actually exist and are big enough ----
+    # ---- pick crowds: explicit --sids, 'all', or random --k ----
     present = np.unique(l0)
     sizes = {int(c): int((l0 == c).sum()) for c in present}
     eligible = [c for c in present if sizes[int(c)] >= args.min_panel_points]
-    if len(eligible) < args.k:
-        raise SystemExit(
-            f"[ERROR] only {len(eligible)} crowds have >= {args.min_panel_points} "
-            f"users; lower --per-class/--min-panel-points")
-    chosen = sorted(rng.choice(np.array(eligible), size=args.k, replace=False).tolist())
+    if args.sids:
+        if args.sids.strip().lower() == "all":
+            chosen = sorted(eligible)
+        else:
+            chosen = sorted({int(s) for s in args.sids.split(",") if s.strip()})
+            missing = [c for c in chosen if c not in eligible]
+            if missing:
+                raise SystemExit(
+                    f"[ERROR] crowds {missing} not eligible "
+                    f"(< {args.min_panel_points} users or absent)")
+    else:
+        if len(eligible) < args.k:
+            raise SystemExit(
+                f"[ERROR] only {len(eligible)} crowds have >= {args.min_panel_points} "
+                f"users; lower --per-class/--min-panel-points")
+        chosen = sorted(rng.choice(np.array(eligible), size=args.k, replace=False).tolist())
     print(f"[ZOOM ] crowds = {chosen} "
           f"(sizes: {[sizes[c] for c in chosen]})")
 
     # ---- one panel per crowd ----
-    k = args.k
+    k = len(chosen)
     n_row = n_col = int(np.ceil(np.sqrt(k))) if k > 1 else 1
     if k == 2:
         n_row, n_col = 1, 2
     elif k == 4:
         n_row, n_col = 2, 2
     fig, axes = plt.subplots(n_row, n_col, figsize=(6.5 * n_col, 6.0 * n_row), dpi=150)
-    axes = np.atleast_1d(axes).ravel()
+    axes = np.atleast_1d(axes).ravel()[:k]
+    for ax_extra in axes[k:]:
+        ax_extra.set_visible(False)
 
     palette = zoom_palette()                     # 16 strong colors
     n_marker = len(ZOOM_MARKERS)
