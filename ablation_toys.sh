@@ -7,12 +7,16 @@
 #   --n_codebook=16 --code_weight_tau=2.0
 #   --adapter_rank=4 --adapter_alpha=8
 #   --crowd_bal_weight=0.01 --crowd_info_weight=0.03 --crowd_orth_weight=0.1
+#   --mlora_last_layer_only=true      (adapters on the LAST layer only, 459K)
+#
+# The MLoRA config is pinned explicitly (rank=4, alpha=8, last-layer-only) so the
+# ablation is reproducible regardless of config.yaml defaults.
 #
 # Runs, in order:
 #   full             baseline, everything on (= the manual command above)
 #   no_shared_kv     -shared K/V: all 8 global tokens removed
 #                    (6 user-SID tokens + user vector + crowd-mean vector)
-#   no_mlora         -MLoRA: per-crowd LoRA adapters on QKV removed
+#   no_mlora         -MLoRA: per-crowd LoRA adapters on Q and V removed
 #   no_crowd_cluster -differentiable crowd repr removed, i.e. the
 #                    `2*sigmoid(Linear(d))` gate on the last hidden layer
 #                    plus the soft clustering; MLoRA falls back to the
@@ -47,7 +51,8 @@ base_args="--model=CSA \
 --adapter_alpha=8 \
 --crowd_bal_weight=0.01 \
 --crowd_info_weight=0.03 \
---crowd_orth_weight=0.1"
+--crowd_orth_weight=0.1 \
+--mlora_last_layer_only=true"
 
 log_dir="logs_ablation/${category}"
 result_file="ablation_results_${category}.txt"
@@ -83,6 +88,7 @@ run_one() {
   fi
 
   local log_path="${log_dir}/${tag}.log"
+  mkdir -p "$(dirname "$log_path")"   # self-heal if the dir vanished mid-run
   echo "[RUN ] ${tag}  (gpu ${gpu_id})  ${extra}"
 
   if CUDA_VISIBLE_DEVICES="${gpu_id}" "${PYTHON_BIN}" main.py \
@@ -114,7 +120,7 @@ run_one no_shared_kv \
   --use_user_kv=false
 
 run_one no_mlora \
-  "w/o MLoRA (per-crowd LoRA on QKV)" \
+  "w/o MLoRA (per-crowd LoRA on Q and V)" \
   --use_mlora=false
 
 run_one no_crowd_cluster \
