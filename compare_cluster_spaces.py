@@ -89,7 +89,7 @@ def align_labels(labels: np.ndarray, Z: np.ndarray,
     return mapping[labels]
 
 
-def plot_panel(ax, Z, labels, palette, point_size, alpha, rasterized):
+def plot_panel(ax, Z, labels, palette, point_size, alpha, rasterized, method="tsne"):
     n_marker = len(ZOOM_MARKERS)
     for code in np.unique(labels):
         m = labels == code
@@ -100,10 +100,10 @@ def plot_panel(ax, Z, labels, palette, point_size, alpha, rasterized):
             marker=ZOOM_MARKERS[(code // len(palette)) % n_marker],
             rasterized=rasterized,
         )
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for spine in ax.spines.values():          # keep a thin frame, drop the rest
-        spine.set_linewidth(0.6)
+    # same furniture as the global SID figure (visualize_user_tsne.py)
+    ax.set_xlabel(f"{method.upper()} 1", fontsize=14)
+    ax.set_ylabel(f"{method.upper()} 2", fontsize=14)
+    ax.grid(True, linestyle="--", linewidth=0.4, alpha=0.4)
 
 
 # -------------------------------------------------------------------- main
@@ -140,7 +140,7 @@ def main():
                              "(Hungarian on 2D centroids) so colours are comparable.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default=None)
-    parser.add_argument("--figsize", type=str, default="5.2,4.6",
+    parser.add_argument("--figsize", type=str, default="6.5,5.2",
                         help="Per-panel size in inches, 'w,h'.")
     parser.add_argument("--output", type=str, default=None)
     args = parser.parse_args()
@@ -196,7 +196,7 @@ def main():
               f"purity({mode})={purity:.3f}  {proj_desc}")
 
         plot_panel(ax, Z, labels, palette, args.point_size, args.alpha,
-                   rasterized=R.shape[0] > 3000)
+                   rasterized=R.shape[0] > 3000, method=method)
 
     fig.tight_layout()
     out = args.output or (
