@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# ============================================================================
+# Ablation study for the Beauty configuration
+# ============================================================================
+# Base configuration (identical to the manual run):
+#   --model=CSA --category=Beauty --lr=0.01 --temperature=0.03
+#   --n_codebook=32
+#   --adapter_rank=4 --adapter_alpha=8
+#   --crowd_bal_weight=0.01 --crowd_info_weight=0.03 --crowd_orth_weight=0.01
+#   --mlora_last_layer_only=true      (adapters on the LAST layer only, 459K)
+#
+# The MLoRA config is pinned explicitly (rank=4, alpha=8, last-layer-only) so the
+# ablation is reproducible regardless of config.yaml defaults.
+#
+# Runs, in order (same as ablation_toys.sh / ablation_sports.sh):
+#   full             baseline, everything on (= the manual command above)
+#   no_shared_kv     -shared K/V: all 8 global tokens removed
+#                    (6 user-SID tokens + user vector + crowd-mean vector)
+#   no_mlora         -MLoRA: per-crowd LoRA adapters on Q and V removed
+#   no_crowd_cluster -differentiable crowd repr removed, i.e. the
+#                    `2*sigmoid(Linear(d))` gate on the last hidden layer
+#                    plus the soft clustering; MLoRA falls back to the
+#                    fixed crowd id = SID digit 0
+#
+# Each run appends one `ablation=<tag> | ... | Test Results: ...` row to
+# $result_file (same shape as the grid-search output) and tees the full log
+# to $log_dir/<tag>.log. Finished rows are skipped on re-run, so the study is
+# resumable after an interruption.
+#
+# Usage:
+#   bash ablation_beauty.sh                       # all 4 runs
+#   GPU_ID=1 bash ablation_beauty.sh              # pick the GPU
+#   SKIP_BASELINE=1 bash ablation_beauty.sh       # skip `full` (reuse the grid result)
+#   PYTHON_BIN=python3 bash ablation_beauty.sh    # host without `python` on PATH
+#
+# NOTE: `set -e` is deliberately NOT used - one failing run must not abort
+# the remaining ones. Failures are recorded and retried on the next call.
+# ============================================================================
+set -uo pipefail
+
+category="Beauty"
+
+# Best hyper-parameters found by the grid search (see run_grid_crowd_beauty.sh).
+base_args="--model=CSA \
+--category=${category} \
+--lr=0.01 \
+--temperature=0.03 \
+--n_codebook=32 \
+--adapter_rank=4 \
+--adapter_alpha=8 \
+--crowd_bal_weight=0.01 \
+--crowd_info_weight=0.03 \
+--crowd_orth_weight=0.01 \
+--mlora_last_layer_only=true"
+
+log_dir="logs_ablation/${category}"
+result_file="ablation_results_${category}.txt"
+
+gpu_id="${GPU_ID:-0}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
+
+# Extra flags appended to every run (empty by default). Set for example
+# EXTRA_ARGS="--cache_dir=/data/cache" when the cache lives elsewhere.
+EXTRA_ARGS="${EXTRA_ARGS:-}"
+
+# Set to 1 to skip the `full` baseline (e.g. already recorded by the grid sweep).
+SKIP_BASELINE="${SKIP_BASELINE:-0}"
+
+mkdir -p "$log_dir"
+if [[ ! -f "$result_file" ]]; then
+  echo "# Ablation results, category=${category}" > "$result_file"
+fi
+
+# ── One experiment ──────────────────────────────────────────────────────────
+# run_one <tag> <human-readable note> [extra flags...]
+run_one() {
+  local tag="$1"
+  local note="$2"
+  shift 2
+  local extra="$*"
+
+  # Resume: only skip a run that actually produced a Test Results line.
+  # FAILED / NO_TEST_RESULT entries are retried.
+  if grep -q "^ablation=${tag} .*Test Results" "$result_file" 2>/dev/null; then
+    echo "[SKIP] ${tag} (already done)"
+    return 0
+  fi
+
+  local log_path="${log_dir}/${tag}.log"
+  mkdir -p "$(dirname "$log_path")"   # self-heal if the dir vanished mid-run
+  echo "[RUN ] ${tag}  (gpu ${gpu_id})  ${extra}"
+
+  if CUDA_VISIBLE_DEVICES="${gpu_id}" "${PYTHON_BIN}" main.py \
+      ${base_args} \
+      ${extra} \
+      ${EXTRA_ARGS} \
+      2>&1 | tee "$log_path"; then
+    # `grep -v Periodic` drops the per-interval lines; the last one left is the
+    # final test evaluation, which is what the grid scripts record too.
+    local test_line
+    test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)
+    if [[ -n "$test_line" ]]; then
+      echo "ablation=${tag} | ${note} | ${test_line}" >> "$result_file"
+    else
+      echo "ablation=${tag} | ${note} | NO_TEST_RESULT (see ${log_path})" >> "$result_file"
+    fi
+  else
+    echo "ablation=${tag} | ${note} | FAILED (see ${log_path})" >> "$result_file"
+  fi
+}
+
+# ── The four runs ─────────────────────────────────────────────────────────
+if [[ "${SKIP_BASELINE}" != "1" ]]; then
+  run_one full "baseline: shared-KV + MLoRA + crowd clustering"
+fi
+
+run_one no_shared_kv \
+  "w/o shared K/V (8 global tokens: 6 user-SID + user vec + crowd mean)" \
+  --use_user_kv=false
+
+run_one no_mlora \
+  "w/o MLoRA (per-crowd LoRA on Q and V)" \
+  --use_mlora=false
+
+run_one no_crowd_cluster \
+  "w/o differentiable crowd repr (2*sigmoid gate + soft clustering)" \
+  --use_crowd_cluster=false
+
+# ── Summary ───────────────────────────────────────────────────────────────
+echo ""
+echo "==== ${category}: ablation summary sorted by ndcg@10 ===="
+if grep -q "Test Results" "$result_file" 2>/dev/null; then
+  awk 'match($0, /ndcg@10.: [0-9.]+/) {
+         v = substr($0, RSTART, RLENGTH); sub(/.*: /, "", v);
+         printf "%.6f\t%s\n", v, $0
+       }' "$result_file" | sort -rn | cut -f2-
+else
+  echo "(no Test Results recorded yet in ${result_file})"
+fi
+
+# ── Delta against the baseline ────────────────────────────────────────────
+base=$(sed -n 's/^ablation=full .*ndcg@10.: \([0-9.]*\).*/\1/p' "$result_file" 2>/dev/null | head -n 1)
+if [[ -n "${base}" ]]; then
+  echo ""
+  echo "==== Delta vs baseline (ndcg@10) ===="
+  printf '%-18s %10s %10s\n' "variant" "ndcg@10" "delta"
+  # sort by the ndcg@10 column (field 2), best first, baseline included
+  sed -n 's/^ablation=\([^ ]*\) .*ndcg@10.: \([0-9.]*\).*/\1 \2/p' "$result_file" \
+    | while read -r tag v; do
+        awk -v t="${tag}" -v v="${v}" -v b="${base}" \
+            'BEGIN { printf "%-18s %10.6f %+10.6f\n", t, v, v - b }'
+      done | sort -k2 -rn
+  echo ""
+  echo "(baseline ndcg@10 = ${base}; |delta| below the run-to-run noise"
+  echo " is not a real effect - calibrate it by repeating one variant)"
+else
+  echo ""
+  echo "Baseline row (\`full\`) missing - re-run with SKIP_BASELINE=0 to get deltas."
+fi
+
+echo ""
+echo "Done. Logs in ${log_dir}, results in ${result_file}"
