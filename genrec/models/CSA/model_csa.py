@@ -193,10 +193,39 @@ class CSA(AbstractModel):
             )
             self.k_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
             self.v_proj_u = nn.Linear(kv_dim, kv_dim, bias=False)
+
+            # ── coarse-to-fine hierarchy of the user-SID K/V tokens ────
+            # The global tokens are consumed as an unordered memory: attention
+            # is permutation-invariant over them, so the residual-quantisation
+            # hierarchy (digit 0 = coarsest .. last digit = finest) is lost.
+            #   level identity  : e_{b,l} <- E_code[c_{b,l}] + E_lvl[l]
+            #   level importance: k_{b,l} <- rho^l * W_k e_{b,l}
+            n_sid = int(self._user_id2tokens_buf.shape[1])
+            self.use_sid_level_emb = _as_bool(
+                config.get('user_sid_level_emb', True))
+            self.use_sid_level_scale = _as_bool(
+                config.get('user_sid_level_scale', True))
+            if self.use_sid_level_emb:
+                # zero-init => strictly equivalent to the previous behaviour
+                self.user_level_emb = nn.Embedding(n_sid, kv_dim)
+                nn.init.zeros_(self.user_level_emb.weight)
+            else:
+                self.user_level_emb = None
+            if self.use_sid_level_scale:
+                # rho = sigmoid(raw) in (0,1) => gamma_l = rho^l is a monotone
+                # geometric decay; gamma_0 == 1 leaves the coarsest digit alone.
+                rho0 = float(config.get('level_rho_init', 0.5))
+                rho0 = min(max(rho0, 1e-4), 1.0 - 1e-4)
+                self.level_rho_raw = nn.Parameter(
+                    torch.tensor(math.log(rho0 / (1.0 - rho0))))
+            else:
+                self.level_rho_raw = None
         else:
             self.user_code_emb = None
             self.k_proj_u = None
             self.v_proj_u = None
+            self.user_level_emb = None
+            self.level_rho_raw = None
 
         if self.use_crowd_cluster:
             # The query projection input dim follows the actual user-vector
@@ -885,10 +914,24 @@ class CSA(AbstractModel):
             if need_u_emb and self.user_code_emb is not None:
                 u_tokens = self._user_id2tokens_buf[user_idx]      # [B, L]
                 u_emb    = self.user_code_emb(u_tokens)             # [B, L, kv_dim]
+                # Coarse-to-fine augmentation, applied to the K/V injection
+                # only. The crowd fallback below keeps the plain u_emb so the
+                # clustering path is untouched.
+                if self.user_level_emb is not None:
+                    lvl = torch.arange(u_emb.shape[1], device=u_emb.device)
+                    u_emb_kv = u_emb + self.user_level_emb(lvl).to(
+                        u_emb.dtype).unsqueeze(0)
+                else:
+                    u_emb_kv = u_emb
 
             if self.use_user_kv:
-                K_u      = self.k_proj_u(u_emb)                     # [B, L, kv_dim]
-                V_u      = self.v_proj_u(u_emb)
+                K_u      = self.k_proj_u(u_emb_kv)                  # [B, L, kv_dim]
+                V_u      = self.v_proj_u(u_emb_kv)
+                if self.level_rho_raw is not None:
+                    rho = torch.sigmoid(self.level_rho_raw)
+                    lvl_idx = torch.arange(
+                        K_u.shape[1], device=K_u.device, dtype=K_u.dtype)
+                    K_u = K_u * (rho ** lvl_idx).to(K_u.dtype).view(1, -1, 1)
                 K_parts  = [K_u]
                 V_parts  = [V_u]
                 # Per-token validity: start with [B, n_sid] from the SID flag

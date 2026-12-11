@@ -2,12 +2,12 @@
 # ============================================================================
 # Ablation study for the best Toys_and_Games configuration
 # ============================================================================
-# Base configuration (identical to the manual run):
+# Base configuration (rank=4, alpha=8, last-layer adapter, 229K):
 #   --model=CSA --category=Toys_and_Games --lr=0.01 --temperature=0.03
 #   --n_codebook=16 --code_weight_tau=2.0
 #   --adapter_rank=4 --adapter_alpha=8
-#   --crowd_bal_weight=0.01 --crowd_info_weight=0.03 --crowd_orth_weight=0.1
-#   --mlora_last_layer_only=true      (adapters on the LAST layer only, 459K)
+#   --crowd_bal_weight=0.1 --crowd_info_weight=0.03 --crowd_orth_weight=0.1
+#   --mlora_last_layer_only=true      (adapters on the LAST layer only)
 #
 # The MLoRA config is pinned explicitly (rank=4, alpha=8, last-layer-only) so the
 # ablation is reproducible regardless of config.yaml defaults.
@@ -40,7 +40,8 @@ set -uo pipefail
 
 category="Toys_and_Games"
 
-# Best hyper-parameters found by the grid search (see run_grid_crowd_toys.sh).
+# Best hyper-parameters found by the grid search (see run_grid_crowd_toys.sh);
+# the loss weights follow the pinned three-dataset setting.
 base_args="--model=CSA \
 --category=${category} \
 --lr=0.01 \
@@ -49,7 +50,7 @@ base_args="--model=CSA \
 --code_weight_tau=2.0 \
 --adapter_rank=4 \
 --adapter_alpha=8 \
---crowd_bal_weight=0.01 \
+--crowd_bal_weight=0.1 \
 --crowd_info_weight=0.03 \
 --crowd_orth_weight=0.1 \
 --mlora_last_layer_only=true"

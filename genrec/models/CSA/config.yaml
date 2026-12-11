@@ -99,6 +99,16 @@ use_user_vec_global: true
 use_group_vec_global: true
 # Per-digit codebook sizes of the user Sinkhorn RQ-VAE (must sum correctly)
 user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
+
+# ── Coarse-to-fine hierarchy of the user-SID K/V tokens ─────────────────────
+# The 6 SID tokens are injected as an unordered memory, so attention cannot see
+# the residual-quantisation order (digit 0 = coarsest .. digit 5 = finest).
+#   user_sid_level_emb   : e_l <- E_code[c_l] + E_lvl[l]      (zero-init)
+#   user_sid_level_scale : k_l <- rho^l * W_k e_l             (rho learnable)
+# Both default on; set false to ablate one at a time.
+user_sid_level_emb: true
+user_sid_level_scale: true
+level_rho_init: 0.5
 # Path to the user SID JSON codebook produced by train_rqvae_user_sid.py.
 # Leave empty to disable user tokens (all users will be masked).
 user_sid_codebook_path: ~

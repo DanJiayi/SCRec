@@ -2,14 +2,14 @@
 # ============================================================================
 # Ablation study for the Beauty configuration
 # ============================================================================
-# Base configuration (identical to the manual run):
+# Base configuration:
 #   --model=CSA --category=Beauty --lr=0.01 --temperature=0.03
 #   --n_codebook=32
-#   --adapter_rank=4 --adapter_alpha=8
-#   --crowd_bal_weight=0.01 --crowd_info_weight=0.03 --crowd_orth_weight=0.01
-#   --mlora_last_layer_only=true      (adapters on the LAST layer only, 459K)
+#   --adapter_rank=2 --adapter_alpha=8
+#   --crowd_bal_weight=0.003 --crowd_info_weight=0.1 --crowd_orth_weight=0.1
+#   --mlora_last_layer_only=true      (adapters on the LAST layer only)
 #
-# The MLoRA config is pinned explicitly (rank=4, alpha=8, last-layer-only) so the
+# The MLoRA config is pinned explicitly (rank=2, alpha=8, last-layer-only) so the
 # ablation is reproducible regardless of config.yaml defaults.
 #
 # Runs, in order (same as ablation_toys.sh / ablation_sports.sh):
@@ -40,17 +40,18 @@ set -uo pipefail
 
 category="Beauty"
 
-# Best hyper-parameters found by the grid search (see run_grid_crowd_beauty.sh).
+# Pinned hyper-parameters; the loss weights follow the three-dataset setting
+# (NOT the Beauty grid-search best - see run_grid_crowd_beauty.sh for that).
 base_args="--model=CSA \
 --category=${category} \
 --lr=0.01 \
 --temperature=0.03 \
 --n_codebook=32 \
---adapter_rank=4 \
+--adapter_rank=2 \
 --adapter_alpha=8 \
---crowd_bal_weight=0.01 \
---crowd_info_weight=0.03 \
---crowd_orth_weight=0.01 \
+--crowd_bal_weight=0.003 \
+--crowd_info_weight=0.1 \
+--crowd_orth_weight=0.1 \
 --mlora_last_layer_only=true"
 
 log_dir="logs_ablation/${category}"
