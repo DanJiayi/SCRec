@@ -55,8 +55,12 @@ base_args="--model=CSA \
 --crowd_orth_weight=0.1 \
 --mlora_last_layer_only=true"
 
-log_dir="logs_ablation/${category}"
-result_file="ablation_results_${category}.txt"
+# Results go to NEW files (tagged with the pinned rank/alpha) - the rows in
+# the old ablation_results_<category>.txt were produced with different
+# hyper-parameters and would otherwise be SKIPped as "already done".
+RESULT_TAG="${RESULT_TAG:-r4a8}"
+log_dir="${LOG_DIR:-logs_ablation_${RESULT_TAG}/${category}}"
+result_file="${RESULT_FILE:-ablation_results_${category}_${RESULT_TAG}.txt}"
 
 gpu_id="${GPU_ID:-0}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
