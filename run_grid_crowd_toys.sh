@@ -2,11 +2,12 @@
 # ============================================================================
 # Grid search: MLoRA (rank x alpha)  x  learnable crowd clustering (3 losses)
 # ============================================================================
-# 3 ranks x 3 alpha-multipliers x 4 shared loss weights = 36 combinations
+# 3 ranks x 4 alpha-multipliers x 3 shared loss weights = 36 combinations
 #
 #   adapter_rank       in {2, 4, 8}
-#   adapter_alpha      in {1*rank, 2*rank, 4*rank}  (scale = alpha/rank in {1,2,4})
-#   crowd_bal/info/orth_weight: ALL THREE EQUAL to w in {0.01, 0.05, 0.1, 0.5}
+#   adapter_alpha      in {0.5*rank, 1*rank, 2*rank, 4*rank}
+#                       (scale = alpha/rank in {0.5, 1, 2, 4})
+#   crowd_bal/info/orth_weight: ALL THREE EQUAL to w in {0.05, 0.1, 0.5}
 #
 # User-SID injection: --user_sid_level_emb=true --user_sid_level_scale=false
 # --user_group_token_num=3 (first 3 codebook digits).
@@ -80,7 +81,9 @@ fi
 idx=0
 for rank in 2 4 8; do
   for mult in 0.5 1 2 4; do
-    alpha=$((rank * mult))
+    # bash $(( )) is integer-only, and `mult` contains 0.5 -> use awk for the
+    # (possibly fractional) product; %g prints 1 instead of 1.000000.
+    alpha=$(awk -v r="${rank}" -v m="${mult}" 'BEGIN{printf "%g", r * m}')
     for w in 0.05 0.1 0.5; do
       idx=$((idx + 1))
 
