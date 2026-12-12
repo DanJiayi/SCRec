@@ -48,7 +48,15 @@ class CSATokenizer(AbstractTokenizer):
         self.ignored_label = -100
 
         # ---- user Semantic IDs (optional; from the user RQ-VAE codebook) ----
+        # user_sid_num_layers  = number of digits STORED in the codebook (6)
+        # user_group_token_num = number of leading digits USED by the
+        #                        generative model (default 4). Must be <= the
+        #                        stored depth; only digit 0..N-1 are injected.
+        #                        Setting it to user_sid_num_layers reproduces
+        #                        the historical all-digits behaviour exactly.
         self.user_sid_num_layers = int(config.get('user_sid_num_layers', 6))
+        self.user_group_token_num = int(
+            config.get('user_group_token_num', 4))
         self.user_sid_codebook_sizes = config.get(
             'user_sid_codebook_sizes', [32, 64, 128, 128, 256, 256])
         self.user_sid_offset = [0]
@@ -67,11 +75,23 @@ class CSATokenizer(AbstractTokenizer):
         Returns:
             (user_id2tokens [n_users, L] LongTensor,
              user_sid_valid  [n_users]      BoolTensor)
+
+        L = min(user_group_token_num, user_sid_num_layers): the codebook stores
+        ``user_sid_num_layers`` digits per user, but only the first L of them are
+        turned into global K/V tokens. Digit d keeps its flat id
+        ``offset[d] + code[d]``, so truncating is a pure prefix operation - no id
+        remapping is needed (the prefix offsets are identical to the ones used by
+        the full-depth table).
         """
         import torch as _torch
 
         n_users = len(self.id2user)
-        L = self.user_sid_num_layers
+        stored = self.user_sid_num_layers
+        L = max(1, min(self.user_group_token_num, stored))
+        if self.user_group_token_num != L:
+            self.log(f'[TOKENIZER] user_group_token_num='
+                     f'{self.user_group_token_num} clamped to {L} '
+                     f'(codebook depth = {stored}).')
         user_id2tokens = _torch.zeros((n_users, L), dtype=_torch.long)
         user_sid_valid = _torch.zeros((n_users,), dtype=_torch.bool)
 
@@ -97,9 +117,9 @@ class CSATokenizer(AbstractTokenizer):
             uid = self.user2id.get(user_asin)
             if uid is None or uid == 0:
                 continue  # [PAD] row or unknown user
-            if len(codes) != L:
+            if len(codes) < L:
                 self.log(f'[TOKENIZER] User {user_asin} has {len(codes)} SID digits, '
-                         f'expected {L}; skipped.')
+                         f'need at least {L}; skipped.')
                 continue
             # offset each digit so all digits share one embedding table:
             # global id = sum_{d<i} size_i + code_i  (codes are 0-based)
@@ -109,8 +129,8 @@ class CSATokenizer(AbstractTokenizer):
             n_loaded += 1
 
         self.log(f'[TOKENIZER] User SID: loaded {n_loaded}/{n_users - 1} users '
-                 f'({n_users - 1 - n_loaded} masked, L={L}, '
-                 f'codebook_sizes={codebook_sizes})')
+                 f'({n_users - 1 - n_loaded} masked, L={L} of {stored} stored, '
+                 f'codebook_sizes={codebook_sizes[:L]})')
         return user_id2tokens, user_sid_valid
 
     @property

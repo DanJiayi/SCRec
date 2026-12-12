@@ -117,6 +117,11 @@ class CSA(AbstractModel):
         adapter_rank  = int(config.get('adapter_rank',  8))
         adapter_alpha = float(config.get('adapter_alpha', 16.0))
         n_user_tokens = int(config.get('n_user_tokens', 6))
+        # The number of SID digits actually injected is decided by the tokenizer
+        # (user_group_token_num, default 4). Only a subset of the stored digits
+        # may be used, so keep the attention-side record in sync.
+        if hasattr(tokenizer, 'user_id2tokens'):
+            n_user_tokens = int(tokenizer.user_id2tokens.shape[1])
         kv_dim = num_kv_heads * (config['n_embd'] // config['n_head'])
 
         # mlora_last_layer_only=true (default) -> only the final transformer
@@ -185,8 +190,11 @@ class CSA(AbstractModel):
             self.use_crowd_cluster and self._user_vecs is None)
 
         if need_sid_emb and hasattr(tokenizer, 'user_id2tokens'):
-            # Total embedding slots = sum(codebook sizes)
-            total_slots = sum(tokenizer.user_sid_codebook_sizes)   # list of ints
+            # Total embedding slots = sum of the codebook sizes of the digits
+            # that are actually used. Truncating the depth only drops the tail
+            # rows: the prefix offsets are unchanged, so flat ids stay valid.
+            n_used = int(self._user_id2tokens_buf.shape[1])
+            total_slots = sum(tokenizer.user_sid_codebook_sizes[:n_used])
             self.user_code_emb = nn.Embedding(
                 total_slots + 1, kv_dim,
                 padding_idx=total_slots,
@@ -454,6 +462,10 @@ class CSA(AbstractModel):
             (vec [B, D] or None, valid [B] bool)
         """
         if self._group_vecs is None or sid_tokens is None:
+            return None, None
+        # group_id needs digits 0 and 1; with user_group_token_num=1 there is
+        # no second digit, so the group-vector token is simply not injected.
+        if sid_tokens.shape[1] < 2:
             return None, None
 
         key = str(device)

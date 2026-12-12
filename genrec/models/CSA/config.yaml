@@ -90,6 +90,8 @@ adapter_alpha: 16.0
 # (doubles adapter params from 459K to 917K with n_layer=2).
 mlora_last_layer_only: true
 # Number of user SID digits / global K/V tokens per user
+# NOTE: informational only - the actual value comes from the tokenizer below
+# (user_group_token_num, default 4).
 n_user_tokens: 6
 # Extra global K/V tokens (appended after the 6 SID tokens when enabled)
 # use_user_vec_global: pre-quantisation user vector (512-d -> kv_dim)
@@ -99,6 +101,19 @@ use_user_vec_global: true
 use_group_vec_global: true
 # Per-digit codebook sizes of the user Sinkhorn RQ-VAE (must sum correctly)
 user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
+# Depth of the STORED user SID codebook (digits per user in the JSON).
+# The quantisation / training of the codebook is unaffected by the option below.
+user_sid_num_layers: 6
+# How many LEADING digits of that codebook the generative model injects as
+# global K/V tokens. Default 4 => codebook prefixes [32, 64, 128, 128] are used
+# and the finest two levels are ignored. No re-quantisation is involved: the
+# JSON is read as usual and only its first N digits are kept.
+#   user_group_token_num: 6  reproduces the historical all-6-digits behaviour.
+# Range: 1 .. user_sid_num_layers (larger values are clamped with a log line).
+# Param impact: the SID embedding table shrinks from 865x448 to
+# (sum of the used prefixes + 1)x448 rows, one K/V token pair fewer per dropped
+# digit, and the level embedding covers only the used levels.
+user_group_token_num: 3
 
 # ── Coarse-to-fine hierarchy of the user-SID K/V tokens ─────────────────────
 # The 6 SID tokens are injected as an unordered memory, so attention cannot see
