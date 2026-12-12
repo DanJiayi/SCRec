@@ -28,8 +28,8 @@ category="Beauty"
 # Per-dataset hyper-parameters, matching the existing run_grid_*.sh scripts.
 dataset_args="--n_codebook=32"
 
-log_dir="logs_grid/crowd_mlora/${category}"
-result_file="grid_test_results_crowd_mlora_${category}.txt"
+log_dir="logs_grid/level/${category}"
+result_file="grid_test_results_level_${category}.txt"
 
 # Sharding for multi-GPU: run in parallel with SHARD_IDX=0,1,...,SHARD_N-1
 gpu_id="${GPU_ID:-0}"
@@ -45,7 +45,7 @@ EXTRA_ARGS="${EXTRA_ARGS:-}"
 # has no `python` on PATH).
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
-total=48
+total=72
 
 mkdir -p "$log_dir"
 if [[ ! -f "$result_file" ]]; then
@@ -53,12 +53,12 @@ if [[ ! -f "$result_file" ]]; then
 fi
 
 idx=0
-for rank in 4 8 16; do
-  for mult in 2 4; do
+for rank in 2 4 8; do
+  for mult in 1 2 4; do
     alpha=$((rank * mult))
-    for bal in 0.003 0.01; do
-      for info in 0.01 0.03; do
-        for orth in 0.01 0.1; do
+    for bal in 0.1 0.5; do
+      for info in 0.1 0.5; do
+        for orth in 0.1 0.5; do
           idx=$((idx + 1))
 
           # shard filter
@@ -89,6 +89,9 @@ for rank in 4 8 16; do
               --crowd_bal_weight="${bal}" \
               --crowd_info_weight="${info}" \
               --crowd_orth_weight="${orth}" \
+              --mlora_last_layer_only=true \
+              --user_sid_level_emb=true \
+              --user_sid_level_scale=false \
               ${EXTRA_ARGS} \
               2>&1 | tee "$log_path"; then
             test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)

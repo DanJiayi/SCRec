@@ -53,7 +53,9 @@ base_args="--model=CSA \
 --crowd_bal_weight=0.003 \
 --crowd_info_weight=0.1 \
 --crowd_orth_weight=0.1 \
---mlora_last_layer_only=false"
+--mlora_last_layer_only=false \
+--user_sid_level_emb=true \
+--user_sid_level_scale=true"
 
 # Results go to NEW files (tagged with the pinned rank/alpha) - the rows in
 # the old ablation_results_<category>.txt were produced with different

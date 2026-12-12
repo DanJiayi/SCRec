@@ -45,7 +45,7 @@ EXTRA_ARGS="${EXTRA_ARGS:-}"
 # has no `python` on PATH).
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
-total=48
+total=12
 
 mkdir -p "$log_dir"
 if [[ ! -f "$result_file" ]]; then
@@ -53,12 +53,12 @@ if [[ ! -f "$result_file" ]]; then
 fi
 
 idx=0
-for rank in 4 8 16; do
-  for mult in 2 4; do
+for rank in 2 4; do
+  for mult in 1 2 4; do
     alpha=$((rank * mult))
-    for bal in 0.003 0.01; do
-      for info in 0.01 0.03; do
-        for orth in 0.01 0.1; do
+    for bal in 0.003; do
+      for info in 0.03 0.1; do
+        for orth in 0.1; do
           idx=$((idx + 1))
 
           # shard filter
@@ -89,6 +89,7 @@ for rank in 4 8 16; do
               --crowd_bal_weight="${bal}" \
               --crowd_info_weight="${info}" \
               --crowd_orth_weight="${orth}" \
+              --mlora_last_layer_only=false \
               ${EXTRA_ARGS} \
               2>&1 | tee "$log_path"; then
             test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)

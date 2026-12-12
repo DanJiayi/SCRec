@@ -108,7 +108,7 @@ user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
 # Both default on; set false to ablate one at a time.
 user_sid_level_emb: true
 user_sid_level_scale: true
-level_rho_init: 0.5
+level_rho_init: 1.0
 # Path to the user SID JSON codebook produced by train_rqvae_user_sid.py.
 # Leave empty to disable user tokens (all users will be masked).
 user_sid_codebook_path: ~
