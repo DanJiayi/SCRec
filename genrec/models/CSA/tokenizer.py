@@ -50,13 +50,13 @@ class CSATokenizer(AbstractTokenizer):
         # ---- user Semantic IDs (optional; from the user RQ-VAE codebook) ----
         # user_sid_num_layers  = number of digits STORED in the codebook (6)
         # user_group_token_num = number of leading digits USED by the
-        #                        generative model (default 4). Must be <= the
+        #                        generative model (default 3). Must be <= the
         #                        stored depth; only digit 0..N-1 are injected.
         #                        Setting it to user_sid_num_layers reproduces
         #                        the historical all-digits behaviour exactly.
         self.user_sid_num_layers = int(config.get('user_sid_num_layers', 6))
         self.user_group_token_num = int(
-            config.get('user_group_token_num', 4))
+            config.get('user_group_token_num', 3))
         self.user_sid_codebook_sizes = config.get(
             'user_sid_codebook_sizes', [32, 64, 128, 128, 256, 256])
         self.user_sid_offset = [0]
