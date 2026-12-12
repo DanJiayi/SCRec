@@ -2,16 +2,21 @@
 # ============================================================================
 # Grid search: MLoRA (rank x alpha)  x  learnable crowd clustering (3 losses)
 # ============================================================================
-# 3 ranks x 2 alpha-multipliers x 2 bal x 2 info x 2 orth = 48 combinations
+# 3 ranks x 3 alpha-multipliers x 4 shared loss weights = 36 combinations
 #
-#   adapter_rank     in {4, 8, 16}
-#   adapter_alpha    in {2*rank, 4*rank}   (effective scale = alpha/rank in {2,4})
-#   crowd_bal_weight in {0.003, 0.01}
-#   crowd_info_weight in {0.01, 0.03}
-#   crowd_orth_weight in {0.01, 0.1}
+#   adapter_rank       in {2, 4, 8}
+#   adapter_alpha      in {1*rank, 2*rank, 4*rank}  (scale = alpha/rank in {1,2,4})
+#   crowd_bal/info/orth_weight: ALL THREE EQUAL to w in {0.01, 0.05, 0.1, 0.5}
+#
+# User-SID injection: --user_sid_level_emb=true --user_sid_level_scale=false
+# --user_group_token_num=3 (first 3 codebook digits).
+#
+# Results go to a NEW file/dir because the loss-weight semantics changed
+# (the old rows used independent bal/info/orth ranges):
+#   ${result_file} / ${log_dir}
 #
 # Usage
-#   bash run_grid_crowd_beauty.sh                      # single GPU, all 48
+#   bash run_grid_crowd_beauty.sh                      # single GPU, all 36
 #   GPU_ID=1 bash run_grid_crowd_beauty.sh              # pick the GPU
 #   SHARD_N=3 SHARD_IDX=0 bash run_grid_crowd_beauty.sh # shard 0 of 3 (parallel)
 #
@@ -20,7 +25,7 @@
 # resumable after an interruption.
 #
 # NOTE: `set -e` is deliberately NOT used - one failing combo must not abort
-# the remaining 47. Failures are recorded and retried on the next invocation.
+# the remaining 35. Failures are recorded and retried on the next invocation.
 # ============================================================================
 set -uo pipefail
 
@@ -28,8 +33,8 @@ category="Beauty"
 # Per-dataset hyper-parameters, matching the existing run_grid_*.sh scripts.
 dataset_args="--n_codebook=32"
 
-log_dir="logs_grid/level/${category}"
-result_file="grid_test_results_level_${category}.txt"
+log_dir="logs_grid/wsweep/${category}"
+result_file="grid_test_results_wsweep_${category}.txt"
 
 # Sharding for multi-GPU: run in parallel with SHARD_IDX=0,1,...,SHARD_N-1
 gpu_id="${GPU_ID:-0}"
@@ -45,7 +50,7 @@ EXTRA_ARGS="${EXTRA_ARGS:-}"
 # has no `python` on PATH).
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
-total=72
+total=36
 
 mkdir -p "$log_dir"
 if [[ ! -f "$result_file" ]]; then
@@ -54,57 +59,54 @@ fi
 
 idx=0
 for rank in 2 4 8; do
-  for mult in 1 2 4; do
+  for mult in 0.5 1 2 4; do
     alpha=$((rank * mult))
-    for bal in 0.1 0.5; do
-      for info in 0.1 0.5; do
-        for orth in 0.1 0.5; do
-          idx=$((idx + 1))
+    for w in 0.05 0.1 0.5; do
+      idx=$((idx + 1))
 
-          # shard filter
-          if (( shard_n > 1 && idx % shard_n != shard_idx )); then
-            continue
-          fi
+      # shard filter
+      if (( shard_n > 1 && idx % shard_n != shard_idx )); then
+        continue
+      fi
 
-          tag="r${rank}_a${alpha}_b${bal}_i${info}_o${orth}"
+      tag="r${rank}_a${alpha}_w${w}"
 
-          # Resume: only skip a combo that actually produced a Test Results line.
-          # FAILED / NO_TEST_RESULT entries are retried.
-          if grep -q "^combo=${tag} .*Test Results" "$result_file" 2>/dev/null; then
-            echo "[SKIP ${idx}/${total}] ${tag} (already done)"
-            continue
-          fi
+      # Resume: only skip a combo that actually produced a Test Results line.
+      # FAILED / NO_TEST_RESULT entries are retried.
+      if grep -q "^combo=${tag} .*Test Results" "$result_file" 2>/dev/null; then
+        echo "[SKIP ${idx}/${total}] ${tag} (already done)"
+        continue
+      fi
 
-          log_path="${log_dir}/${tag}.log"
-          echo "[RUN  ${idx}/${total}] ${tag}  (gpu ${gpu_id})"
+      log_path="${log_dir}/${tag}.log"
+      echo "[RUN  ${idx}/${total}] ${tag}  (gpu ${gpu_id})"
 
-          if CUDA_VISIBLE_DEVICES="${gpu_id}" "${PYTHON_BIN}" main.py \
-              --model=CSA \
-              --category="${category}" \
-              --lr=0.01 \
-              --temperature=0.03 \
-              ${dataset_args} \
-              --adapter_rank="${rank}" \
-              --adapter_alpha="${alpha}" \
-              --crowd_bal_weight="${bal}" \
-              --crowd_info_weight="${info}" \
-              --crowd_orth_weight="${orth}" \
-              --mlora_last_layer_only=true \
-              --user_sid_level_emb=true \
-              --user_sid_level_scale=false \
-              ${EXTRA_ARGS} \
-              2>&1 | tee "$log_path"; then
-            test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)
-            if [[ -n "$test_line" ]]; then
-              echo "combo=${tag} | rank=${rank} alpha=${alpha} bal=${bal} info=${info} orth=${orth} | ${test_line}" >> "$result_file"
-            else
-              echo "combo=${tag} | rank=${rank} alpha=${alpha} bal=${bal} info=${info} orth=${orth} | NO_TEST_RESULT (see ${log_path})" >> "$result_file"
-            fi
-          else
-            echo "combo=${tag} | rank=${rank} alpha=${alpha} bal=${bal} info=${info} orth=${orth} | FAILED (see ${log_path})" >> "$result_file"
-          fi
-        done
-      done
+      if CUDA_VISIBLE_DEVICES="${gpu_id}" "${PYTHON_BIN}" main.py \
+          --model=CSA \
+          --category="${category}" \
+          --lr=0.01 \
+          --temperature=0.03 \
+          ${dataset_args} \
+          --adapter_rank="${rank}" \
+          --adapter_alpha="${alpha}" \
+          --crowd_bal_weight="${w}" \
+          --crowd_info_weight="${w}" \
+          --crowd_orth_weight="${w}" \
+          --mlora_last_layer_only=true \
+          --user_sid_level_emb=true \
+          --user_sid_level_scale=false \
+          --user_group_token_num=3 \
+          ${EXTRA_ARGS} \
+          2>&1 | tee "$log_path"; then
+        test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)
+        if [[ -n "$test_line" ]]; then
+          echo "combo=${tag} | rank=${rank} alpha=${alpha} w=${w} | ${test_line}" >> "$result_file"
+        else
+          echo "combo=${tag} | rank=${rank} alpha=${alpha} w=${w} | NO_TEST_RESULT (see ${log_path})" >> "$result_file"
+        fi
+      else
+        echo "combo=${tag} | rank=${rank} alpha=${alpha} w=${w} | FAILED (see ${log_path})" >> "$result_file"
+      fi
     done
   done
 done
