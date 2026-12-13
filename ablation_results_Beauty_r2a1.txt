@@ -1,0 +1,8 @@
+# Ablation results, category=Beauty
+ablation=full | baseline: shared-KV + MLoRA + crowd clustering | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_shared_kv | w/o shared K/V (8 global tokens: 6 user-SID + user vec + crowd mean) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_mlora | w/o MLoRA (per-crowd LoRA on Q and V) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_crowd_cluster | w/o differentiable crowd repr (2*sigmoid gate + soft clustering) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_bal | w/o balance loss (crowd_bal_weight=0) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_info | w/o InfoNCE loss (crowd_info_weight=0) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})
+ablation=no_orth | w/o orthogonality loss (crowd_orth_weight=0) | INFO:root:Test Results: OrderedDict({'ndcg@10': 0.0777, 'recall@10': 0.2345})

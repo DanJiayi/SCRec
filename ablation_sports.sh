@@ -2,14 +2,16 @@
 # ============================================================================
 # Ablation study for the Sports_and_Outdoors configuration
 # ============================================================================
-# Base configuration (rank=2, alpha=8, all-layers adapters, 229K):
+# Base configuration (mirrors run_grid_crowd_sports.sh):
 #   --model=CSA --category=Sports_and_Outdoors --lr=0.01 --temperature=0.03
 #   --n_codebook=16 --code_weight_tau=2.0
-#   --adapter_rank=2 --adapter_alpha=8
-#   --crowd_bal_weight=0.003 --crowd_info_weight=0.1 --crowd_orth_weight=0.1
+#   --adapter_rank=2 --adapter_alpha=1                       (scale = 0.5)
+#   --crowd_bal_weight=0.5 --crowd_info_weight=0.5 --crowd_orth_weight=0.5
 #   --mlora_last_layer_only=false     (adapters on BOTH layers)
+#   --user_sid_level_emb=true --user_sid_level_scale=true
+#   --user_group_token_num=3
 #
-# The MLoRA config is pinned explicitly (rank=2, alpha=8, all-layers) so the
+# The MLoRA config is pinned explicitly (rank=2, alpha=1, all-layers) so the
 # ablation is reproducible regardless of config.yaml defaults.
 #
 # Runs, in order (same as ablation_toys.sh):
@@ -21,6 +23,9 @@
 #                    `2*sigmoid(Linear(d))` gate on the last hidden layer
 #                    plus the soft clustering; MLoRA falls back to the
 #                    fixed crowd id = SID digit 0
+#   no_bal           -balance loss: --crowd_bal_weight=0
+#   no_info          -InfoNCE loss: --crowd_info_weight=0
+#   no_orth          -orthogonality loss: --crowd_orth_weight=0
 #
 # Each run appends one `ablation=<tag> | ... | Test Results: ...` row to
 # $result_file (same shape as the grid-search output) and tees the full log
@@ -49,18 +54,19 @@ base_args="--model=CSA \
 --n_codebook=16 \
 --code_weight_tau=2.0 \
 --adapter_rank=2 \
---adapter_alpha=8 \
---crowd_bal_weight=0.003 \
---crowd_info_weight=0.1 \
---crowd_orth_weight=0.1 \
+--adapter_alpha=1 \
+--crowd_bal_weight=0.5 \
+--crowd_info_weight=0.5 \
+--crowd_orth_weight=0.5 \
 --mlora_last_layer_only=false \
 --user_sid_level_emb=true \
---user_sid_level_scale=true"
+--user_sid_level_scale=true \
+--user_group_token_num=3"
 
 # Results go to NEW files (tagged with the pinned rank/alpha) - the rows in
 # the old ablation_results_<category>.txt were produced with different
 # hyper-parameters and would otherwise be SKIPped as "already done".
-RESULT_TAG="${RESULT_TAG:-r2a8}"
+RESULT_TAG="${RESULT_TAG:-r2a1}"
 log_dir="${LOG_DIR:-logs_ablation_${RESULT_TAG}/${category}}"
 result_file="${RESULT_FILE:-ablation_results_${category}_${RESULT_TAG}.txt}"
 
@@ -117,7 +123,7 @@ run_one() {
   fi
 }
 
-# ── The four runs ─────────────────────────────────────────────────────────
+# ── The seven runs ─────────────────────────────────────────────────────────
 if [[ "${SKIP_BASELINE}" != "1" ]]; then
   run_one full "baseline: shared-KV + MLoRA + crowd clustering"
 fi
@@ -133,6 +139,19 @@ run_one no_mlora \
 run_one no_crowd_cluster \
   "w/o differentiable crowd repr (2*sigmoid gate + soft clustering)" \
   --use_crowd_cluster=false
+
+# ── Loss-weight ablations: switch ONE auxiliary loss off at a time ────────
+run_one no_bal \
+  "w/o balance loss (crowd_bal_weight=0)" \
+  --crowd_bal_weight=0
+
+run_one no_info \
+  "w/o InfoNCE loss (crowd_info_weight=0)" \
+  --crowd_info_weight=0
+
+run_one no_orth \
+  "w/o orthogonality loss (crowd_orth_weight=0)" \
+  --crowd_orth_weight=0
 
 # ── Summary ───────────────────────────────────────────────────────────────
 echo ""

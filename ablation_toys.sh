@@ -21,6 +21,9 @@
 #                    `2*sigmoid(Linear(d))` gate on the last hidden layer
 #                    plus the soft clustering; MLoRA falls back to the
 #                    fixed crowd id = SID digit 0
+#   no_bal           -balance loss: --crowd_bal_weight=0
+#   no_info          -InfoNCE loss: --crowd_info_weight=0
+#   no_orth          -orthogonality loss: --crowd_orth_weight=0
 #
 # Each run appends one `ablation=<tag> | ... | Test Results: ...` row to
 # $result_file (same shape as the grid-search output) and tees the full log
@@ -48,19 +51,20 @@ base_args="--model=CSA \
 --temperature=0.03 \
 --n_codebook=16 \
 --code_weight_tau=2.0 \
---adapter_rank=4 \
---adapter_alpha=8 \
---crowd_bal_weight=0.1 \
---crowd_info_weight=0.03 \
---crowd_orth_weight=0.1 \
+--adapter_rank=2 \
+--adapter_alpha=2 \
+--crowd_bal_weight=0.5 \
+--crowd_info_weight=0.5 \
+--crowd_orth_weight=0.5 \
 --mlora_last_layer_only=true \
 --user_sid_level_emb=true \
---user_sid_level_scale=true"
+--user_sid_level_scale=false \
+--user_group_token_num=3"
 
 # Results go to NEW files (tagged with the pinned rank/alpha) - the rows in
 # the old ablation_results_<category>.txt were produced with different
 # hyper-parameters and would otherwise be SKIPped as "already done".
-RESULT_TAG="${RESULT_TAG:-r4a8}"
+RESULT_TAG="${RESULT_TAG:-r2a2}"
 log_dir="${LOG_DIR:-logs_ablation_${RESULT_TAG}/${category}}"
 result_file="${RESULT_FILE:-ablation_results_${category}_${RESULT_TAG}.txt}"
 
@@ -117,7 +121,7 @@ run_one() {
   fi
 }
 
-# ── The four runs ─────────────────────────────────────────────────────────
+# ── The seven runs ─────────────────────────────────────────────────────────
 if [[ "${SKIP_BASELINE}" != "1" ]]; then
   run_one full "baseline: shared-KV + MLoRA + crowd clustering"
 fi
@@ -133,6 +137,19 @@ run_one no_mlora \
 run_one no_crowd_cluster \
   "w/o differentiable crowd repr (2*sigmoid gate + soft clustering)" \
   --use_crowd_cluster=false
+
+# ── Loss-weight ablations: switch ONE auxiliary loss off at a time ────────
+run_one no_bal \
+  "w/o balance loss (crowd_bal_weight=0)" \
+  --crowd_bal_weight=0
+
+run_one no_info \
+  "w/o InfoNCE loss (crowd_info_weight=0)" \
+  --crowd_info_weight=0
+
+run_one no_orth \
+  "w/o orthogonality loss (crowd_orth_weight=0)" \
+  --crowd_orth_weight=0
 
 # ── Summary ───────────────────────────────────────────────────────────────
 echo ""
