@@ -118,7 +118,7 @@ class CSA(AbstractModel):
         adapter_alpha = float(config.get('adapter_alpha', 16.0))
         n_user_tokens = int(config.get('n_user_tokens', 6))
         # The number of SID digits actually injected is decided by the tokenizer
-        # (user_group_token_num, default 4). Only a subset of the stored digits
+        # (user_group_token_num, default 3). Only a subset of the stored digits
         # may be used, so keep the attention-side record in sync.
         if hasattr(tokenizer, 'user_id2tokens'):
             n_user_tokens = int(tokenizer.user_id2tokens.shape[1])
