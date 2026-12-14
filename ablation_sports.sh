@@ -26,6 +26,8 @@
 #   no_bal           -balance loss: --crowd_bal_weight=0
 #   no_info          -InfoNCE loss: --crowd_info_weight=0
 #   no_orth          -orthogonality loss: --crowd_orth_weight=0
+#   user_vec_only    -only the user's own vector as the single shared
+#                    token (no user-SID tokens, no group-mean token)
 #
 # Each run appends one `ablation=<tag> | ... | Test Results: ...` row to
 # $result_file (same shape as the grid-search output) and tees the full log
@@ -123,7 +125,7 @@ run_one() {
   fi
 }
 
-# ── The seven runs ─────────────────────────────────────────────────────────
+# ── The eight runs ─────────────────────────────────────────────────────────
 if [[ "${SKIP_BASELINE}" != "1" ]]; then
   run_one full "baseline: shared-KV + MLoRA + crowd clustering"
 fi
@@ -152,6 +154,12 @@ run_one no_info \
 run_one no_orth \
   "w/o orthogonality loss (crowd_orth_weight=0)" \
   --crowd_orth_weight=0
+
+# ── Shared-token ablation: keep ONLY the user's own vector ─────────────
+run_one user_vec_only \
+  "only the user's own vector token (no user-SID tokens, no group-mean)" \
+  --use_user_sid_tokens=false \
+  --use_group_vec_global=false
 
 # ── Summary ───────────────────────────────────────────────────────────────
 echo ""

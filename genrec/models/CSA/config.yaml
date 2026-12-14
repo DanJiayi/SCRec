@@ -56,6 +56,10 @@ num_workers: 64
 # false on the command line to disable either one (ablation).
 use_mlora: true
 use_user_kv: true
+# Turn off ONLY the user-SID K/V tokens while keeping the user-vector /
+# group-mean tokens (the `user_vec_only` ablation). use_user_kv=false is still
+# the switch that removes ALL global tokens.
+use_user_sid_tokens: true
 
 # ── Learnable crowd soft-clustering (v5) ──────────────────────────────────────
 # user vector -> q (d_crowd) -> q @ K^T -> softmax -> w -> w @ V -> d (d_crowd)

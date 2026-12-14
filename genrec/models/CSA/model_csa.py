@@ -105,6 +105,10 @@ class CSA(AbstractModel):
         # ── MLoRA / User-SID KV ──────────────────────────────────────────
         self.use_mlora   = _as_bool(config.get('use_mlora',   True))
         self.use_user_kv = _as_bool(config.get('use_user_kv', True))
+        # Turn off ONLY the user-SID K/V tokens while keeping the user-vector /
+        # group-mean tokens (used by the `user_vec_only` ablation).
+        self.use_user_sid_tokens = _as_bool(
+            config.get('use_user_sid_tokens', True))
         num_crowds    = int(config.get('num_crowds',    32))
         # Default: num_kv_heads == n_head -> standard MHA, identical to the
         # original GPT-2 attention structure (no GQA).
@@ -923,6 +927,7 @@ class CSA(AbstractModel):
             if self.use_mlora:
                 crowd = crowd_pos_ids
 
+            u_emb_kv = None
             if need_u_emb and self.user_code_emb is not None:
                 u_tokens = self._user_id2tokens_buf[user_idx]      # [B, L]
                 u_emb    = self.user_code_emb(u_tokens)             # [B, L, kv_dim]
@@ -937,28 +942,36 @@ class CSA(AbstractModel):
                     u_emb_kv = u_emb
 
             if self.use_user_kv:
-                K_u      = self.k_proj_u(u_emb_kv)                  # [B, L, kv_dim]
-                V_u      = self.v_proj_u(u_emb_kv)
-                if self.level_rho_raw is not None:
-                    rho = torch.sigmoid(self.level_rho_raw)
-                    lvl_idx = torch.arange(
-                        K_u.shape[1], device=K_u.device, dtype=K_u.dtype)
-                    K_u = K_u * (rho ** lvl_idx).to(K_u.dtype).view(1, -1, 1)
-                K_parts  = [K_u]
-                V_parts  = [V_u]
-                # Per-token validity: start with [B, n_sid] from the SID flag
-                sid_valid = self._user_sid_valid_buf[user_idx]      # [B]
-                n_sid = K_u.shape[1]
-                valid_parts = [
-                    sid_valid.unsqueeze(1).expand(-1, n_sid).bool()  # [B, n_sid]
-                ]
+                device = (u_emb_kv.device if u_emb_kv is not None
+                          else user_idx.device)
+                K_parts, V_parts, valid_parts = [], [], []
 
-                # ── extra token: pre-quantisation user vector ─────────────
+                # ── user SID tokens (one per RQ-VAE digit) ───────────────
+                # Skipped when use_user_sid_tokens=false (user_vec_only
+                # ablation); the crowd routing / clustering still reads the
+                # SID buffer, only the K/V injection is disabled.
+                if self.use_user_sid_tokens and u_emb_kv is not None:
+                    K_u      = self.k_proj_u(u_emb_kv)              # [B, L, kv]
+                    V_u      = self.v_proj_u(u_emb_kv)
+                    if self.level_rho_raw is not None:
+                        rho = torch.sigmoid(self.level_rho_raw)
+                        lvl_idx = torch.arange(
+                            K_u.shape[1], device=K_u.device, dtype=K_u.dtype)
+                        K_u = K_u * (rho ** lvl_idx).to(K_u.dtype).view(1, -1, 1)
+                    K_parts.append(K_u)
+                    V_parts.append(V_u)
+                    # Per-token validity: [B, n_sid] from the SID flag
+                    sid_valid = self._user_sid_valid_buf[user_idx]  # [B]
+                    n_sid = K_u.shape[1]
+                    valid_parts.append(
+                        sid_valid.unsqueeze(1).expand(-1, n_sid).bool())
+
+                # ── extra token: pre-quantisation user vector ───────────
                 if (self.use_user_vec_global
                         and self.user_vec_k_proj is not None
                         and user_idx is not None):
                     u_vec, u_vec_valid = self._get_user_vectors(
-                        user_idx, K_u.device)
+                        user_idx, device)
                     if u_vec is not None:
                         K_parts.append(
                             self.user_vec_k_proj(u_vec).unsqueeze(1))   # [B,1,kv]
@@ -967,13 +980,13 @@ class CSA(AbstractModel):
                         valid_parts.append(
                             u_vec_valid.unsqueeze(1).bool())            # [B,1]
 
-                # ── extra token: 2048-group mean vector ────────────────────
+                # ── extra token: 2048-group mean vector ────────────────
                 _sid_toks = self._user_id2tokens_buf[user_idx]      # [B, L]
                 if (self.use_group_vec_global
                         and self.group_vec_k_proj is not None
                         and _sid_toks is not None):
                     g_vec, g_valid = self._get_group_vector(
-                        user_idx, _sid_toks, K_u.device)
+                        user_idx, _sid_toks, device)
                     if g_vec is not None:
                         K_parts.append(
                             self.group_vec_k_proj(g_vec).unsqueeze(1))  # [B,1,kv]
@@ -982,11 +995,12 @@ class CSA(AbstractModel):
                         valid_parts.append(
                             g_valid.unsqueeze(1).bool())                # [B,1]
 
-                K_all = torch.cat(K_parts, dim=1)   # [B, total_global, kv_dim]
-                V_all = torch.cat(V_parts, dim=1)
-                user_kv       = (K_all, V_all)
-                # [B, total_global] per-token validity sent to attention.py
-                user_kv_valid = torch.cat(valid_parts, dim=1)
+                if K_parts:   # at least one global token survived
+                    K_all = torch.cat(K_parts, dim=1)
+                    V_all = torch.cat(V_parts, dim=1)
+                    user_kv       = (K_all, V_all)
+                    # [B, total_global] per-token validity for attention.py
+                    user_kv_valid = torch.cat(valid_parts, dim=1)
         elif 'user_idx' in batch and (self.use_crowd_cluster or self.use_mlora):
             # No user SID codebook: crowd clustering can still run off the
             # encode_users.py vectors, and MLoRA just degrades to the shared
