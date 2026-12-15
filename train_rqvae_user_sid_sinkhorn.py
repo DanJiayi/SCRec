@@ -26,6 +26,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -335,6 +336,18 @@ def main():
         f"[STATS] unique SID: {stats['n_unique_sid']}/{stats['n_users']} "
         f"(collision {stats['collision_rate']:.2%})"
     )
+
+    ret = subprocess.run(
+        [sys.executable, "preprocess/compute_group_embeddings.py",
+         "--category", category,
+         "--pca-dim", str(int(x.shape[1])),
+         "--codebook-path", str(codebook_path)],
+        check=False,
+    )
+    if ret.returncode != 0:
+        logging.warning(
+            "[GROUP] compute_group_embeddings failed (rc=%d) - the "
+            "group-mean token will be skipped by the model.", ret.returncode)
 
 
 if __name__ == "__main__":
