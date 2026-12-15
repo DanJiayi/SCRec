@@ -2,12 +2,10 @@
 # ============================================================================
 # Grid search: MLoRA placement (last layer vs all layers)  x  (rank, alpha)
 # ============================================================================
-# The three crowd-clustering weights are FROZEN at the best values found by the
-# previous crowd_mlora sweep for this dataset:
+# The crowd-clustering regularisation weight is FROZEN at this dataset's
+# `full` value (matching run.sh / ablation_toys.sh):
 #
-#   crowd_bal_weight  = 0.003
-#   crowd_info_weight = 0.03
-#   crowd_orth_weight = 0.01
+#   reg_weight = 0.5   (shared by bal + InfoNCE + orth)
 #
 # Swept dimensions (same rank/alpha ranges as the previous run_grid):
 #   mlora_last_layer_only in {true, false}       (ll = last layer, all = all layers)
@@ -20,7 +18,7 @@
 #   CUDA_VISIBLE_DEVICES=0 python main.py --model=CSA --category=Toys_and_Games \
 #     --lr=0.01 --temperature=0.03 --n_codebook=16 --code_weight_tau=2.0 \
 #     --adapter_rank=4 --adapter_alpha=8 \
-#     --crowd_bal_weight=0.01 --crowd_info_weight=0.03 --crowd_orth_weight=0.1 \
+#     --reg_weight=0.5 \
 #     --mlora_last_layer_only=true
 #
 # Usage
@@ -40,10 +38,8 @@ set -uo pipefail
 category="Toys_and_Games"
 dataset_args="--n_codebook=16 --code_weight_tau=2.0"
 
-# ── Frozen crowd-clustering weights (best values from the previous sweep) ─────
-bal="0.01"
-info="0.03"
-orth="0.1"
+# ── Frozen crowd-clustering regularisation weight (= this dataset's `full`) ──
+reg="0.5"
 
 log_dir="logs_grid/mlora_placement/${category}"
 result_file="grid_test_results_mlora_placement_${category}.txt"
@@ -100,9 +96,7 @@ for rank in 4 8 16; do
           ${dataset_args} \
           --adapter_rank="${rank}" \
           --adapter_alpha="${alpha}" \
-          --crowd_bal_weight="${bal}" \
-          --crowd_info_weight="${info}" \
-          --crowd_orth_weight="${orth}" \
+          --reg_weight="${reg}" \
           --mlora_last_layer_only="${last_only}" \
           ${EXTRA_ARGS} \
           2>&1 | tee "$log_path"; then

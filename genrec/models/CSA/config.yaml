@@ -52,14 +52,12 @@ temperature: 0.07
 num_workers: 64
 
 # ── MLoRA / User-SID KV ───────────────────────────────────────────────────────
-# Both features are enabled by default. Pass --use_mlora false / --use_user_kv
-# false on the command line to disable either one (ablation).
-use_mlora: true
+# Both features are enabled by default. Pass --use_user_kv
+# false on the command line to remove ALL global K/V tokens (ablation).
 use_user_kv: true
-# Turn off ONLY the user-SID K/V tokens while keeping the user-vector /
-# group-mean tokens (the `user_vec_only` ablation). use_user_kv=false is still
-# the switch that removes ALL global tokens.
-use_user_sid_tokens: true
+# MLoRA (per-crowd LoRA adapters on Q and V) is always part of the
+# architecture; only `mlora_last_layer_only` below chooses which layers carry
+# adapters - there is no on/off switch for MLoRA any more.
 
 # ── Learnable crowd soft-clustering (v5) ──────────────────────────────────────
 # user vector -> q (d_crowd) -> q @ K^T -> softmax -> w -> w @ V -> d (d_crowd)
@@ -69,9 +67,10 @@ use_user_sid_tokens: true
 use_crowd_cluster: true
 n_crowd_protos: 128        # number of prototypes K
 d_crowd: 128               # prototype / representation dimension
-crowd_bal_weight: 0.01     # marginal entropy balance (one-sided KL)
-crowd_orth_weight: 0.1     # prototype orthogonality (hinge on cosine)
-crowd_info_weight: 0.03    # InfoNCE on d, positives = same first-digit user SID
+# Single weight shared by the three auxiliary crowd losses
+# (marginal entropy balance + prototype orthogonality + InfoNCE).
+# reg_weight=0 switches all three off (the `no_reg` ablation).
+reg_weight: 0.1
 crowd_bal_ema: 0.99        # EMA decay for the marginal usage estimate
 crowd_orth_margin: 0.1     # cosine above this margin is penalised
 crowd_info_tau: 0.2        # temperature of the InfoNCE on d
@@ -93,35 +92,27 @@ adapter_alpha: 16.0
 # gets MLoRA adapters. Set to false to put adapters on every layer
 # (doubles adapter params from 459K to 917K with n_layer=2).
 mlora_last_layer_only: true
-# Number of user SID digits / global K/V tokens per user
-# NOTE: informational only - the actual value comes from the tokenizer below
-# (user_group_token_num, default 3).
-n_user_tokens: 6
-# Extra global K/V tokens (appended after the 6 SID tokens when enabled)
-# use_user_vec_global: pre-quantisation user vector (512-d -> kv_dim)
-# use_group_vec_global: 2048-group mean vector (512-d -> kv_dim)
-# Both default true; run preprocess/compute_group_embeddings.py first.
-use_user_vec_global: true
-use_group_vec_global: true
+# Number of user SID digits / global K/V tokens per user.
+# NOTE: informational only - the actual width comes from the tokenizer, which
+# injects a FIXED 3 leading digits (not configurable).
+n_user_tokens: 3
+# Extra global K/V tokens always appended after the 3 SID tokens:
+#   pre-quantisation user vector (512-d -> kv_dim)
+#   2048-group mean vector     (512-d -> kv_dim)
+# Both are skipped automatically when the asset is missing; run
+# preprocess/compute_group_embeddings.py first.
+
 # Per-digit codebook sizes of the user Sinkhorn RQ-VAE (must sum correctly)
 user_sid_codebook_sizes: [32, 64, 128, 128, 256, 256]
 # Depth of the STORED user SID codebook (digits per user in the JSON).
-# The quantisation / training of the codebook is unaffected by the option below.
+# The generative model always injects the first 3 of them (hard-coded in
+# genrec/models/CSA/tokenizer.py: USER_SID_DIGITS). No re-quantisation is
+# involved: the JSON is read as usual and only its first 3 digits are kept.
 user_sid_num_layers: 6
-# How many LEADING digits of that codebook the generative model injects as
-# global K/V tokens. Default 4 => codebook prefixes [32, 64, 128, 128] are used
-# and the finest two levels are ignored. No re-quantisation is involved: the
-# JSON is read as usual and only its first N digits are kept.
-#   user_group_token_num: 6  reproduces the historical all-6-digits behaviour.
-# Range: 1 .. user_sid_num_layers (larger values are clamped with a log line).
-# Param impact: the SID embedding table shrinks from 865x448 to
-# (sum of the used prefixes + 1)x448 rows, one K/V token pair fewer per dropped
-# digit, and the level embedding covers only the used levels.
-user_group_token_num: 3
 
 # ── Coarse-to-fine hierarchy of the user-SID K/V tokens ─────────────────────
-# The 6 SID tokens are injected as an unordered memory, so attention cannot see
-# the residual-quantisation order (digit 0 = coarsest .. digit 5 = finest).
+# The SID tokens are injected as an unordered memory, so attention cannot see
+# the residual-quantisation order (digit 0 = coarsest .. digit 2 = finest).
 #   user_sid_level_emb   : e_l <- E_code[c_l] + E_lvl[l]      (zero-init)
 #   user_sid_level_scale : k_l <- rho^l * W_k e_l             (rho learnable)
 # Both default on; set false to ablate one at a time.

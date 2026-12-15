@@ -7,10 +7,10 @@
 #   adapter_rank       in {2, 4, 8}
 #   adapter_alpha      in {0.5*rank, 1*rank, 2*rank, 4*rank}
 #                       (scale = alpha/rank in {0.5, 1, 2, 4})
-#   crowd_bal/info/orth_weight: ALL THREE EQUAL to w in {0.05, 0.1, 0.5}
+#   reg_weight         in {0.05, 0.1, 0.5}  (shared by bal + info + orth)
 #
 # User-SID injection: --user_sid_level_emb=true --user_sid_level_scale=false
-# --user_group_token_num=3 (first 3 codebook digits).
+# (the model always injects the first 3 codebook digits).
 #
 # Results go to a NEW file/dir because the loss-weight semantics changed
 # (the old rows used independent bal/info/orth ranges):
@@ -42,9 +42,7 @@ gpu_id="${GPU_ID:-0}"
 shard_idx="${SHARD_IDX:-0}"
 shard_n="${SHARD_N:-1}"
 
-# Extra flags appended to every run. The two extra global-KV tokens are ON by
-# default in config.yaml; set EXTRA_ARGS="--use_user_vec_global=false \
-# --use_group_vec_global=false" to factor them out of this sweep.
+# Extra flags appended to every run (empty by default).
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
 # Python interpreter (override with PYTHON_BIN=python3 if the host
@@ -92,13 +90,10 @@ for rank in 2 4 8; do
           ${dataset_args} \
           --adapter_rank="${rank}" \
           --adapter_alpha="${alpha}" \
-          --crowd_bal_weight="${w}" \
-          --crowd_info_weight="${w}" \
-          --crowd_orth_weight="${w}" \
+          --reg_weight="${w}" \
           --mlora_last_layer_only=true \
           --user_sid_level_emb=true \
           --user_sid_level_scale=false \
-          --user_group_token_num=3 \
           ${EXTRA_ARGS} \
           2>&1 | tee "$log_path"; then
         test_line=$(grep "Test Results:" "$log_path" | grep -v "Periodic" | tail -n 1 || true)

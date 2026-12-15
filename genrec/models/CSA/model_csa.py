@@ -103,12 +103,9 @@ class CSA(AbstractModel):
         self.loss_fct = torch.nn.CrossEntropyLoss(ignore_index=tokenizer.ignored_label)
 
         # ── MLoRA / User-SID KV ──────────────────────────────────────────
-        self.use_mlora   = _as_bool(config.get('use_mlora',   True))
+        # MLoRA is part of the architecture (no on/off switch);
+        # `mlora_last_layer_only` only selects which layers carry adapters.
         self.use_user_kv = _as_bool(config.get('use_user_kv', True))
-        # Turn off ONLY the user-SID K/V tokens while keeping the user-vector /
-        # group-mean tokens (used by the `user_vec_only` ablation).
-        self.use_user_sid_tokens = _as_bool(
-            config.get('use_user_sid_tokens', True))
         num_crowds    = int(config.get('num_crowds',    32))
         # Default: num_kv_heads == n_head -> standard MHA, identical to the
         # original GPT-2 attention structure (no GQA).
@@ -121,9 +118,8 @@ class CSA(AbstractModel):
         adapter_rank  = int(config.get('adapter_rank',  8))
         adapter_alpha = float(config.get('adapter_alpha', 16.0))
         n_user_tokens = int(config.get('n_user_tokens', 6))
-        # The number of SID digits actually injected is decided by the tokenizer
-        # (user_group_token_num, default 3). Only a subset of the stored digits
-        # may be used, so keep the attention-side record in sync.
+        # The number of injected SID digits is fixed at 3 by the tokenizer.
+        # Keep the attention-side record in sync with the actual table width.
         if hasattr(tokenizer, 'user_id2tokens'):
             n_user_tokens = int(tokenizer.user_id2tokens.shape[1])
         kv_dim = num_kv_heads * (config['n_embd'] // config['n_head'])
@@ -136,8 +132,8 @@ class CSA(AbstractModel):
         n_layers = len(self.gpt2.h)
 
         for layer_idx, blk in enumerate(self.gpt2.h):
-            layer_use_mlora = self.use_mlora and (
-                not mlora_last_layer_only or layer_idx == n_layers - 1)
+            layer_use_mlora = (not mlora_last_layer_only
+                               or layer_idx == n_layers - 1)
             blk.attn = CSAAttention(
                 d_model      = config['n_embd'],
                 layer_idx    = layer_idx,
@@ -177,9 +173,10 @@ class CSA(AbstractModel):
         self.use_crowd_cluster = _as_bool(config.get('use_crowd_cluster', True))
         self.n_crowd_protos     = int(config.get('n_crowd_protos', 128))
         self.d_crowd            = int(config.get('d_crowd', 128))
-        self.crowd_bal_weight   = float(config.get('crowd_bal_weight', 0.01))
-        self.crowd_orth_weight  = float(config.get('crowd_orth_weight', 0.1))
-        self.crowd_info_weight  = float(config.get('crowd_info_weight', 0.03))
+        # ── Auxiliary-loss weight ─────────────────────────────────────────
+        # The balance / InfoNCE / orthogonality regularisers share ONE weight.
+        # Set reg_weight=0 to switch all three off (the `no_reg` ablation).
+        self.reg_weight         = float(config.get('reg_weight', 0.1))
         self.crowd_bal_ema      = float(config.get('crowd_bal_ema', 0.99))
         self.crowd_orth_margin  = float(config.get('crowd_orth_margin', 0.1))
         self.crowd_info_tau     = float(config.get('crowd_info_tau', 0.2))
@@ -269,11 +266,10 @@ class CSA(AbstractModel):
             self.user_vec_dim_detected = kv_dim
 
         # ── Extra global K/V tokens: pre-quant user vector + 2048-group mean ──────
-        # Token layout (when all enabled): [SID×6 | user_vec×1 | group_vec×1]
+        # Token layout: [SID×3 | user_vec×1 | group_vec×1]
         # Both tokens are static lookups (no gradient into the user vector table).
-        # Disable independently with use_user_vec_global/use_group_vec_global.
-        self.use_user_vec_global  = _as_bool(config.get('use_user_vec_global', True))
-        self.use_group_vec_global = _as_bool(config.get('use_group_vec_global', True))
+        # They are always injected when the underlying asset exists; only the
+        # missing-file / missing-codebook cases degrade them to a no-op.
 
         # Store d1 offset so forward can recover raw d1 code from the flat token id
         # (codebook_sizes[0] == 32 == user_sid_offset[1]).
@@ -285,7 +281,7 @@ class CSA(AbstractModel):
 
         # user_vec projections: 512-d -> kv_dim, independent K and V
         # (mirrors the separate k_proj_u / v_proj_u used by the SID tokens).
-        if self.use_user_vec_global and self._user_vecs is not None:
+        if self._user_vecs is not None:
             uv_dim = int(self._user_vecs.shape[1])
             self.user_vec_k_proj = nn.Linear(uv_dim, kv_dim, bias=False)
             self.user_vec_v_proj = nn.Linear(uv_dim, kv_dim, bias=False)
@@ -294,15 +290,11 @@ class CSA(AbstractModel):
             self.user_vec_v_proj = None
 
         # group_vec projections: loaded lazily; dim determined after load
-        if self.use_group_vec_global:
-            self._group_vecs = self._load_group_embeddings()
-            if self._group_vecs is not None:
-                gv_dim = int(self._group_vecs.shape[1])
-                self.group_vec_k_proj = nn.Linear(gv_dim, kv_dim, bias=False)
-                self.group_vec_v_proj = nn.Linear(gv_dim, kv_dim, bias=False)
-            else:
-                self.group_vec_k_proj = None
-                self.group_vec_v_proj = None
+        self._group_vecs = self._load_group_embeddings()
+        if self._group_vecs is not None:
+            gv_dim = int(self._group_vecs.shape[1])
+            self.group_vec_k_proj = nn.Linear(gv_dim, kv_dim, bias=False)
+            self.group_vec_v_proj = nn.Linear(gv_dim, kv_dim, bias=False)
         else:
             self.group_vec_k_proj = None
             self.group_vec_v_proj = None
@@ -420,7 +412,7 @@ class CSA(AbstractModel):
         if matrix is None:
             print('[GLOBAL_KV] Group embedding file not found '
                   '(run preprocess/compute_group_embeddings.py). '
-                  'use_group_vec_global will be a no-op.')
+                  'The group-mean token will be skipped.')
             return None
 
         if matrix.shape[0] != 2048:
@@ -467,8 +459,9 @@ class CSA(AbstractModel):
         """
         if self._group_vecs is None or sid_tokens is None:
             return None, None
-        # group_id needs digits 0 and 1; with user_group_token_num=1 there is
-        # no second digit, so the group-vector token is simply not injected.
+        # group_id needs digits 0 and 1; the model always injects 3 digits,
+        # but keep the guard so a shallower codebook degrades gracefully
+        # (the group-vector token is then simply not injected).
         if sid_tokens.shape[1] < 2:
             return None, None
 
@@ -526,6 +519,10 @@ class CSA(AbstractModel):
     def _crowd_losses(self, w, d, valid, pos_ids):
         """Entropy balance + orthogonality + supervised InfoNCE on d.
 
+        All three terms are scaled by the SAME weight (`self.reg_weight`);
+        `reg_weight=0` disables orthogonality and InfoNCE outright and zeroes
+        the balance term (which is still computed for monitoring).
+
         Returns (loss, stats dict).
         """
         device = w.device
@@ -551,18 +548,18 @@ class CSA(AbstractModel):
                 w.detach() * w.detach().clamp_min(1e-8).log()).sum(-1).mean()
 
         # ── (b) prototype orthogonality (hinge on cosine, K == d_crowd) ───
-        if self.crowd_orth_weight > 0:
+        if self.reg_weight > 0:
             K_n = F.normalize(self.crowd_K, dim=-1)        # [K, d], read-only
             cos = K_n @ K_n.t()
             eye = torch.eye(n_protos, device=device, dtype=cos.dtype)
             off = cos - eye
             l_orth = F.relu(off - self.crowd_orth_margin).pow(2).mean()
             stats['crowd_orth'] = l_orth.detach()
-            loss = loss + self.crowd_orth_weight * l_orth
+            loss = loss + self.reg_weight * l_orth
 
         # ── (c) InfoNCE on d: pull together same first-digit user SID ────
         l_info = None
-        if self.crowd_info_weight > 0 and pos_ids is not None and w.shape[0] > 1:
+        if self.reg_weight > 0 and pos_ids is not None and w.shape[0] > 1:
             # Guard against degenerate groupings: with a single distinct id
             # every pair is "positive", so the objective would collapse all d
             # onto one point. This happens when the user SID codebook is
@@ -586,9 +583,9 @@ class CSA(AbstractModel):
                     l_info = per[has_pos].mean()
                     stats['crowd_info'] = l_info.detach()
                     stats['crowd_pos_ratio'] = has_pos.float().mean().detach()
-                    loss = loss + self.crowd_info_weight * l_info
+                    loss = loss + self.reg_weight * l_info
 
-        loss = loss + self.crowd_bal_weight * l_bal
+        loss = loss + self.reg_weight * l_bal
         return loss, stats
 
     def _load_text_embeddings(self) -> torch.Tensor:
@@ -911,7 +908,7 @@ class CSA(AbstractModel):
         crowd_valid = None
         crowd_pos_ids = None
 
-        need_user_emb = self.use_user_kv or self.use_crowd_cluster or self.use_mlora
+        need_user_emb = self.use_user_kv or self.use_crowd_cluster
         # u_emb doubles as the fallback crowd representation when the
         # encode_users.py vectors are missing.
         need_u_emb = self.use_user_kv or (
@@ -923,9 +920,7 @@ class CSA(AbstractModel):
 
             # first SID digit == crowd id (offset[0] == 0, so flat id == raw code)
             crowd_pos_ids = self._user_id2tokens_buf[user_idx, 0]   # [B]
-
-            if self.use_mlora:
-                crowd = crowd_pos_ids
+            crowd = crowd_pos_ids
 
             u_emb_kv = None
             if need_u_emb and self.user_code_emb is not None:
@@ -947,10 +942,7 @@ class CSA(AbstractModel):
                 K_parts, V_parts, valid_parts = [], [], []
 
                 # ── user SID tokens (one per RQ-VAE digit) ───────────────
-                # Skipped when use_user_sid_tokens=false (user_vec_only
-                # ablation); the crowd routing / clustering still reads the
-                # SID buffer, only the K/V injection is disabled.
-                if self.use_user_sid_tokens and u_emb_kv is not None:
+                if u_emb_kv is not None:
                     K_u      = self.k_proj_u(u_emb_kv)              # [B, L, kv]
                     V_u      = self.v_proj_u(u_emb_kv)
                     if self.level_rho_raw is not None:
@@ -967,8 +959,7 @@ class CSA(AbstractModel):
                         sid_valid.unsqueeze(1).expand(-1, n_sid).bool())
 
                 # ── extra token: pre-quantisation user vector ───────────
-                if (self.use_user_vec_global
-                        and self.user_vec_k_proj is not None
+                if (self.user_vec_k_proj is not None
                         and user_idx is not None):
                     u_vec, u_vec_valid = self._get_user_vectors(
                         user_idx, device)
@@ -980,10 +971,9 @@ class CSA(AbstractModel):
                         valid_parts.append(
                             u_vec_valid.unsqueeze(1).bool())            # [B,1]
 
-                # ── extra token: 2048-group mean vector ────────────────
+                # ── extra token: 2048-group mean vector ────────
                 _sid_toks = self._user_id2tokens_buf[user_idx]      # [B, L]
-                if (self.use_group_vec_global
-                        and self.group_vec_k_proj is not None
+                if (self.group_vec_k_proj is not None
                         and _sid_toks is not None):
                     g_vec, g_valid = self._get_group_vector(
                         user_idx, _sid_toks, device)
@@ -1001,7 +991,7 @@ class CSA(AbstractModel):
                     user_kv       = (K_all, V_all)
                     # [B, total_global] per-token validity for attention.py
                     user_kv_valid = torch.cat(valid_parts, dim=1)
-        elif 'user_idx' in batch and (self.use_crowd_cluster or self.use_mlora):
+        elif 'user_idx' in batch and self.use_crowd_cluster:
             # No user SID codebook: crowd clustering can still run off the
             # encode_users.py vectors, and MLoRA just degrades to the shared
             # adapter (crowd stays None).

@@ -34,9 +34,7 @@ class CrowdBlock(nn.Module):
         self.crowd_bal_ema = 0.99
         self.crowd_orth_margin = 0.1
         self.crowd_info_tau = 0.2
-        self.crowd_bal_weight = 0.01
-        self.crowd_orth_weight = 0.1
-        self.crowd_info_weight = 0.03
+        self.reg_weight = 0.1
 
     def forward(self, vec):
         q = self.crowd_q_proj(vec)
@@ -65,7 +63,7 @@ class CrowdBlock(nn.Module):
         eye = torch.eye(K, device=device, dtype=cos.dtype)
         l_orth = F.relu((cos - eye) - self.crowd_orth_margin).pow(2).mean()
         stats['crowd_orth'] = float(l_orth)
-        loss = loss + self.crowd_orth_weight * l_orth
+        loss = loss + self.reg_weight * l_orth
 
         l_info = None
         if w.shape[0] > 1:
@@ -86,9 +84,9 @@ class CrowdBlock(nn.Module):
                 l_info = per[has_pos].mean()
                 stats['crowd_info'] = float(l_info)
                 stats['crowd_pos_ratio'] = float(has_pos.float().mean())
-                loss = loss + self.crowd_info_weight * l_info
+                loss = loss + self.reg_weight * l_info
 
-        loss = loss + self.crowd_bal_weight * l_bal
+        loss = loss + self.reg_weight * l_bal
         return loss, stats
 
 

@@ -12,6 +12,11 @@ from genrec.dataset import AbstractDataset
 from genrec.tokenizer import AbstractTokenizer
 
 
+# Number of leading user-SID digits injected as global K/V tokens.
+# Fixed in code (the three coarsest RQ-VAE levels); not configurable.
+USER_SID_DIGITS = 3
+
+
 class CSATokenizer(AbstractTokenizer):
     """
     An example when "codebook_size == 256, n_codebooks == 32":
@@ -48,15 +53,11 @@ class CSATokenizer(AbstractTokenizer):
         self.ignored_label = -100
 
         # ---- user Semantic IDs (optional; from the user RQ-VAE codebook) ----
-        # user_sid_num_layers  = number of digits STORED in the codebook (6)
-        # user_group_token_num = number of leading digits USED by the
-        #                        generative model (default 3). Must be <= the
-        #                        stored depth; only digit 0..N-1 are injected.
-        #                        Setting it to user_sid_num_layers reproduces
-        #                        the historical all-digits behaviour exactly.
+        # user_sid_num_layers = number of digits STORED in the codebook (6)
+        # The number of digits the generative model injects as global K/V is
+        # fixed at 3 (the three coarsest levels); it is no longer configurable.
         self.user_sid_num_layers = int(config.get('user_sid_num_layers', 6))
-        self.user_group_token_num = int(
-            config.get('user_group_token_num', 3))
+        self.user_sid_digits = USER_SID_DIGITS
         self.user_sid_codebook_sizes = config.get(
             'user_sid_codebook_sizes', [32, 64, 128, 128, 256, 256])
         self.user_sid_offset = [0]
@@ -76,7 +77,7 @@ class CSATokenizer(AbstractTokenizer):
             (user_id2tokens [n_users, L] LongTensor,
              user_sid_valid  [n_users]      BoolTensor)
 
-        L = min(user_group_token_num, user_sid_num_layers): the codebook stores
+        L = min(USER_SID_DIGITS, user_sid_num_layers): the codebook stores
         ``user_sid_num_layers`` digits per user, but only the first L of them are
         turned into global K/V tokens. Digit d keeps its flat id
         ``offset[d] + code[d]``, so truncating is a pure prefix operation - no id
@@ -87,11 +88,10 @@ class CSATokenizer(AbstractTokenizer):
 
         n_users = len(self.id2user)
         stored = self.user_sid_num_layers
-        L = max(1, min(self.user_group_token_num, stored))
-        if self.user_group_token_num != L:
-            self.log(f'[TOKENIZER] user_group_token_num='
-                     f'{self.user_group_token_num} clamped to {L} '
-                     f'(codebook depth = {stored}).')
+        L = max(1, min(USER_SID_DIGITS, stored))
+        if USER_SID_DIGITS != L:
+            self.log(f'[TOKENIZER] user SID codebook has only {L} digit(s) '
+                     f'(model expects {USER_SID_DIGITS}); using {L}.')
         user_id2tokens = _torch.zeros((n_users, L), dtype=_torch.long)
         user_sid_valid = _torch.zeros((n_users,), dtype=_torch.bool)
 

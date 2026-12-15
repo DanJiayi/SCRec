@@ -19,18 +19,14 @@ def parse_args():
         if isinstance(v, bool):
             return v
         return str(v).strip().lower() not in ('false', '0', 'no', 'off', 'none')
-    parser.add_argument('--use_mlora', type=str2bool, default=None,
-                        help='Enable MLoRA crowd-specific adapters (overrides config.yaml)')
+    # Only `use_user_kv` is still a user-facing switch: MLoRA is always on and
+    # the three token kinds (SID digits / user vector / group mean) are no
+    # longer individually selectable.
     parser.add_argument('--use_user_kv', type=str2bool, default=None,
                         help='Enable user-SID global K/V tokens (overrides config.yaml)')
     # Learnable crowd soft-clustering switch (overrides config.yaml when given)
     parser.add_argument('--use_crowd_cluster', type=str2bool, default=None,
                         help='Enable learnable crowd clustering + gate (overrides config.yaml)')
-    # Extra global K/V token switches (override config.yaml when given)
-    parser.add_argument('--use_user_vec_global', type=str2bool, default=None,
-                        help='Append pre-quantisation user vector as a global K/V token')
-    parser.add_argument('--use_group_vec_global', type=str2bool, default=None,
-                        help='Append 2048-group mean vector as a global K/V token')
     # Parse epochs explicitly to avoid being missed by parse_command_line_args or affected by override order
     # parser.add_argument('--epochs', type=int, default=None, help='Number of training epochs')
     return parser.parse_known_args()
@@ -50,16 +46,10 @@ if __name__ == '__main__':
 
     # MLoRA / User-SID KV flags: only override when the user passed them
     # (default None lets config.yaml decide)
-    if args.use_mlora is not None:
-        command_line_configs['use_mlora'] = args.use_mlora
     if args.use_user_kv is not None:
         command_line_configs['use_user_kv'] = args.use_user_kv
     if args.use_crowd_cluster is not None:
         command_line_configs['use_crowd_cluster'] = args.use_crowd_cluster
-    if args.use_user_vec_global is not None:
-        command_line_configs['use_user_vec_global'] = args.use_user_vec_global
-    if args.use_group_vec_global is not None:
-        command_line_configs['use_group_vec_global'] = args.use_group_vec_global
 
     # # Pass epochs explicitly to guarantee command-line --epochs=N takes effect (highest priority)
     # if args.epochs is not None:

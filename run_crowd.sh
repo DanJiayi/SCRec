@@ -17,9 +17,7 @@ python main.py \
     --use_crowd_cluster=true \
     --n_crowd_protos=128 \
     --d_crowd=128 \
-    --crowd_bal_weight=0.01 \
-    --crowd_orth_weight=0.1 \
-    --crowd_info_weight=0.03
+    --reg_weight=0.1
 
 # ── OFF: reproduces the pre-change behaviour bit for bit
 python main.py \

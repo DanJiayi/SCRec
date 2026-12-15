@@ -2,32 +2,26 @@
 # ============================================================================
 # Ablation study for the Sports_and_Outdoors configuration
 # ============================================================================
-# Base configuration (mirrors run_grid_crowd_sports.sh):
+# Base configuration (= `full` in run.sh, mirrors run_grid_crowd_sports.sh):
 #   --model=CSA --category=Sports_and_Outdoors --lr=0.01 --temperature=0.03
 #   --n_codebook=16 --code_weight_tau=2.0
 #   --adapter_rank=2 --adapter_alpha=1                       (scale = 0.5)
-#   --crowd_bal_weight=0.5 --crowd_info_weight=0.5 --crowd_orth_weight=0.5
+#   --reg_weight=0.5            (shared weight of bal + InfoNCE + orth)
 #   --mlora_last_layer_only=false     (adapters on BOTH layers)
 #   --user_sid_level_emb=true --user_sid_level_scale=true
-#   --user_group_token_num=3
 #
-# The MLoRA config is pinned explicitly (rank=2, alpha=1, all-layers) so the
-# ablation is reproducible regardless of config.yaml defaults.
+# MLoRA itself is always on (it is part of the architecture); only the layer
+# placement is configurable, hence no `no_mlora` variant.
 #
 # Runs, in order (same as ablation_toys.sh):
 #   full             baseline, everything on (= the manual command above)
-#   no_shared_kv     -shared K/V: all 8 global tokens removed
-#                    (6 user-SID tokens + user vector + crowd-mean vector)
-#   no_mlora         -MLoRA: per-crowd LoRA adapters on Q and V removed
+#   no_shared_kv     -shared K/V: all 5 global tokens removed
+#                    (3 user-SID tokens + user vector + group-mean vector)
 #   no_crowd_cluster -differentiable crowd repr removed, i.e. the
 #                    `2*sigmoid(Linear(d))` gate on the last hidden layer
 #                    plus the soft clustering; MLoRA falls back to the
 #                    fixed crowd id = SID digit 0
-#   no_bal           -balance loss: --crowd_bal_weight=0
-#   no_info          -InfoNCE loss: --crowd_info_weight=0
-#   no_orth          -orthogonality loss: --crowd_orth_weight=0
-#   user_vec_only    -only the user's own vector as the single shared
-#                    token (no user-SID tokens, no group-mean token)
+#   no_reg           all three auxiliary crowd losses off (--reg_weight=0)
 #
 # Each run appends one `ablation=<tag> | ... | Test Results: ...` row to
 # $result_file (same shape as the grid-search output) and tees the full log
@@ -57,13 +51,10 @@ base_args="--model=CSA \
 --code_weight_tau=2.0 \
 --adapter_rank=2 \
 --adapter_alpha=1 \
---crowd_bal_weight=0.5 \
---crowd_info_weight=0.5 \
---crowd_orth_weight=0.5 \
+--reg_weight=0.5 \
 --mlora_last_layer_only=false \
 --user_sid_level_emb=true \
---user_sid_level_scale=true \
---user_group_token_num=3"
+--user_sid_level_scale=true"
 
 # Results go to NEW files (tagged with the pinned rank/alpha) - the rows in
 # the old ablation_results_<category>.txt were produced with different
@@ -131,35 +122,17 @@ if [[ "${SKIP_BASELINE}" != "1" ]]; then
 fi
 
 run_one no_shared_kv \
-  "w/o shared K/V (8 global tokens: 6 user-SID + user vec + crowd mean)" \
+  "w/o shared K/V (5 global tokens: 3 user-SID + user vec + crowd mean)" \
   --use_user_kv=false
-
-run_one no_mlora \
-  "w/o MLoRA (per-crowd LoRA on Q and V)" \
-  --use_mlora=false
 
 run_one no_crowd_cluster \
   "w/o differentiable crowd repr (2*sigmoid gate + soft clustering)" \
   --use_crowd_cluster=false
 
-# ── Loss-weight ablations: switch ONE auxiliary loss off at a time ────────
-run_one no_bal \
-  "w/o balance loss (crowd_bal_weight=0)" \
-  --crowd_bal_weight=0
-
-run_one no_info \
-  "w/o InfoNCE loss (crowd_info_weight=0)" \
-  --crowd_info_weight=0
-
-run_one no_orth \
-  "w/o orthogonality loss (crowd_orth_weight=0)" \
-  --crowd_orth_weight=0
-
-# ── Shared-token ablation: keep ONLY the user's own vector ─────────────
-run_one user_vec_only \
-  "only the user's own vector token (no user-SID tokens, no group-mean)" \
-  --use_user_sid_tokens=false \
-  --use_group_vec_global=false
+# ── Auxiliary-loss ablation: switch all three crowd losses off at once ─────
+run_one no_reg \
+  "w/o auxiliary crowd losses (reg_weight=0: bal + info + orth)" \
+  --reg_weight=0
 
 # ── Summary ───────────────────────────────────────────────────────────────
 echo ""

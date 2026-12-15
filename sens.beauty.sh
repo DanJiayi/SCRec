@@ -6,15 +6,14 @@
 #   --model=CSA --category=Beauty --lr=0.01 --temperature=0.03
 #   --n_codebook=32
 #   --adapter_rank=2 --adapter_alpha=1    (scale = alpha/rank = 0.5)
-#   --crowd_bal_weight=0.1 --crowd_info_weight=0.1 --crowd_orth_weight=0.1
+#   --reg_weight=0.1            (shared weight of bal + InfoNCE + orth)
 #   --mlora_last_layer_only=true
 #   --user_sid_level_emb=true --user_sid_level_scale=false
-#   --user_group_token_num=3
 #
 # Sweeps (4 + 4 + 5 + 4 = 17 runs, NOT a factorial grid):
 #   adapter_rank           : 2 4 8 16             (base 2)
 #   adapter_alpha          : 2 4 8 16             (base 1)
-#   crowd_*_weight (equal) : 0.01 0.05 0.1 0.5 1  (base 0.1)
+#   reg_weight             : 0.01 0.05 0.1 0.5 1  (base 0.1)
 #   lr                     : 1e-4 1e-3 1e-2 0.1   (base 0.01)
 #
 # NOTE: with the base values above, 3 runs are byte-identical
@@ -59,8 +58,7 @@ base_common="--model=CSA \
 --n_codebook=32 \
 --mlora_last_layer_only=true \
 --user_sid_level_emb=true \
---user_sid_level_scale=false \
---user_group_token_num=3"
+--user_sid_level_scale=false"
 
 SWEEP_TAG="${SWEEP_TAG:-c17}"
 log_dir="${LOG_DIR:-logs_sens_${SWEEP_TAG}/${category}}"
@@ -111,9 +109,7 @@ run_one() {
 }
 
 # ── The four coordinate sweeps ─────────────────────────────────────────────
-base_w="--crowd_bal_weight=${BASE_W} \
---crowd_info_weight=${BASE_W} \
---crowd_orth_weight=${BASE_W}"
+base_w="--reg_weight=${BASE_W}"
 base_lr="--lr=${BASE_LR}"
 base_adapter="--adapter_rank=${BASE_RANK} --adapter_alpha=${BASE_ALPHA}"
 
@@ -129,13 +125,11 @@ for v in 2 4 8 16; do
     "${base_common} ${base_lr} --adapter_rank=${BASE_RANK} --adapter_alpha=${v} ${base_w}"
 done
 
-# 3) crowd_bal/info/orth_weight - all three EQUAL (rank / alpha / lr at base)
+# 3) reg_weight - shared by all three auxiliary losses (rank / alpha / lr at base)
 for v in 0.01 0.05 0.1 0.5 1; do
-  run_one "w_${v}" "crowd_bal/info/orth_weight=${v} (base ${BASE_W})" \
+  run_one "w_${v}" "reg_weight=${v} (base ${BASE_W})" \
     "${base_common} ${base_lr} ${base_adapter} \
---crowd_bal_weight=${v} \
---crowd_info_weight=${v} \
---crowd_orth_weight=${v}"
+--reg_weight=${v}"
 done
 
 # 4) lr (rank / alpha / weights at base)

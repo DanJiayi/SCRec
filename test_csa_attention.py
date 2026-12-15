@@ -18,6 +18,8 @@ gpt2config = GPT2Config(
 gpt2 = GPT2Model(gpt2config)
 
 def build(use_mlora, use_user_kv):
+    """`use_mlora` is the INTERNAL per-layer flag (adapter on this layer or
+    not, derived from `mlora_last_layer_only`); MLoRA itself is always on."""
     m = GPT2Model(gpt2config)
     m.load_state_dict(gpt2.state_dict())  # identical weights
     for i, blk in enumerate(m.h):

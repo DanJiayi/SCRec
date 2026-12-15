@@ -34,10 +34,8 @@ req('flag exposed on the CLI (main.py)',
     "'--use_crowd_cluster'" in main)
 req('flag default true in config.yaml',
     re.search(r'^use_crowd_cluster:\s*true', cfg, re.M) is not None)
-req('loss weights overridable via bash',
-    re.search(r'^crowd_bal_weight:', cfg, re.M) is not None and
-    re.search(r'^crowd_orth_weight:', cfg, re.M) is not None and
-    re.search(r'^crowd_info_weight:', cfg, re.M) is not None)
+req('aux-loss weight overridable via bash',
+    re.search(r'^reg_weight:', cfg, re.M) is not None)
 
 # ── buffer decoupling (pre-existing latent bug) ────────────────────────
 req('user SID buffers decoupled from use_user_kv',
@@ -84,8 +82,8 @@ req('L_orth normalises a read-only copy of K',
     'K_n = F.normalize(self.crowd_K, dim=-1)' in src)
 req('L_orth is a hinge with a margin',
     'l_orth = F.relu(off - self.crowd_orth_margin).pow(2).mean()' in src)
-req('L_orth weight is not the dead 1e-3 scale',
-    "config.get('crowd_orth_weight', 0.1)" in src)
+req('aux-loss weight is not the dead 1e-3 scale',
+    "config.get('reg_weight', 0.1)" in src)
 
 # ── loss 3: InfoNCE on d grouped by first-digit user SID ───────────────
 req('InfoNCE positives come from sid1',

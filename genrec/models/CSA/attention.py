@@ -11,8 +11,7 @@ Design (PyTorch port of the TF reference in research/references/modules.py):
     model asserts num_kv_heads == n_head to prevent accidental GQA.
 2.  MLoRA: shared base QKV projections + per-crowd low-rank adapters.
     `A ~ N(0, 0.01)`, `B = 0` so the adapter delta is exactly zero at
-    init, meaning `use_mlora=True` starts as a strict no-op on top of the
-    base model. The per-crowd selection is done by index_select on the
+    init. The per-crowd selection is done by index_select on the
     adapter parameter stack (batch-wise gather, no python loop over crowds
     in the forward pass).
 3.  Global user K/V: a small set of per-user tokens (the 6-digit user
@@ -22,8 +21,8 @@ Design (PyTorch port of the TF reference in research/references/modules.py):
     without a SID.
 
 Degrade rules (parity with the base model):
-    use_mlora=False, use_user_kv=False  -> exactly the base attention math
-    (standard MHA, since num_kv_heads == num_heads is enforced by default).
+    use_user_kv=False  -> exactly the base attention math (standard MHA,
+    since num_kv_heads == num_heads is enforced by default).
 """
 
 import math
@@ -51,7 +50,12 @@ class CSAAttention(nn.Module):
     Args:
         d_model:      model hidden dim (n_embd)
         layer_idx:    index of the block this attention lives in
-        use_mlora:    enable per-crowd LoRA adapters on Q and V (not K)
+        use_mlora:    build the per-crowd LoRA adapters for this layer on Q
+                      and V (not K). This is an INTERNAL per-layer flag set
+                      from `mlora_last_layer_only` - it is not a
+                      user-facing on/off switch: MLoRA is always part of
+                      the architecture, only the set of layers that carry
+                      adapters is configurable.
         use_user_kv:  enable appending global user K/V
         num_crowds:   number of crowd partitions (user SID digit-0 vocab)
         adapter_rank: LoRA rank r
@@ -65,7 +69,7 @@ class CSAAttention(nn.Module):
         d_model: int,
         layer_idx: int,
         num_heads: int,
-        use_mlora: bool = False,
+        use_mlora: bool = True,
         use_user_kv: bool = False,
         num_crowds: int = 32,
         adapter_rank: int = 8,
@@ -101,6 +105,8 @@ class CSAAttention(nn.Module):
         # A ~ N(0, 0.01); B = 0  =>  delta == 0 at init (strict no-op start)
         # K is intentionally excluded: LoRA paper Table 5 shows Wq+Wv > Wq+Wk+Wv
         # and dropping K halves the KV adapter parameter count.
+        # `mlora_last_layer_only=true` leaves the non-final layers without
+        # adapters, which is why the params are still created conditionally.
         if self.use_mlora:
             r = int(adapter_rank)
             self.lora_q_A = nn.Parameter(torch.randn(self.num_crowds, d_model, r) * 0.01)
@@ -176,6 +182,8 @@ class CSAAttention(nn.Module):
         v = self.v_proj(hidden_states)           # [B, T, kv_dim]
 
         # ---- MLoRA deltas (per-crowd, Q and V only) ----
+        # `self.use_mlora` here only encodes "this layer carries adapters"
+        # (mlora_last_layer_only); MLoRA itself is always on.
         crowd = self._crowd
         if self.use_mlora and crowd is not None:
             q = q + self._lora_delta(hidden_states, self.lora_q_A, self.lora_q_B, crowd)
