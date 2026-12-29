@@ -9,6 +9,8 @@ Supported model types (``--model-type``):
               BalancedRQVAE with a huge ``capacity_ratio`` (from
               quantization/rqvae_user_naive_config.yaml), or as a plain RQVAE
               if the given config only has a scalar ``code_book_size``.
+    skewed    SkewedRQVAE (anti-balanced quota-constrained assignment,
+              train_rqvae_user_sid_skewed.py).
 
 The encoder output z_e (shape [N, latent_dim]) is the exact vector that the
 quantizer sees at layer 0.  Additionally dumps every per-layer residual
@@ -28,7 +30,8 @@ Default --out-dir:
     sinkhorn : <base>            (legacy, keeps existing layout)
     balanced : <base>/latent_balanced
     naive    : <base>/latent_naive
-so that the three ablations never overwrite each other's
+    skewed   : <base>/latent_skewed
+so that the ablations never overwrite each other's
 ``user_latent_z256d.npy``.
 
 Row alignment
@@ -47,6 +50,9 @@ Examples
 
     # Naive (no capacity constraint) ablation
     python3 dump_user_latent.py --category Beauty --model-type naive
+
+    # Skewed (anti-balanced) ablation
+    python3 dump_user_latent.py --category Beauty --model-type skewed
 """
 from __future__ import annotations
 
@@ -69,23 +75,26 @@ if SCRIPT_DIR not in sys.path:
 from quantization.rqvae.rqvae import RQVAE  # noqa: E402
 from quantization.rqvae.rqvae_balanced import BalancedRQVAE  # noqa: E402
 from quantization.rqvae.rqvae_sinkhorn import SinkhornRQVAE  # noqa: E402
+from quantization.rqvae.rqvae_skewed import SkewedRQVAE  # noqa: E402
 from train_rqvae_user_sid import load_user_matrix, resolve_input  # noqa: E402
 
 
 # ------------------------------------------------------------------ constants
 
-MODEL_TYPES = ("sinkhorn", "balanced", "naive")
+MODEL_TYPES = ("sinkhorn", "balanced", "naive", "skewed")
 
 DEFAULT_CONFIGS = {
     "sinkhorn": "quantization/rqvae_user_sinkhorn_config.yaml",
     "balanced": "quantization/rqvae_user_balanced_config.yaml",
     "naive": "quantization/rqvae_user_naive_config.yaml",
+    "skewed": "quantization/rqvae_user_skewed_config.yaml",
 }
 
 CKPT_SUFFIX = {
     "sinkhorn": "user-sinkhorn",
     "balanced": "user-balanced",
     "naive": "user-naive",
+    "skewed": "user-skewed",
 }
 
 
@@ -139,6 +148,21 @@ def build_model(model_type: str, cfg: dict, input_size: int, latent_dim: int):
             tau=float(cfg.get("sinkhorn_tau", 0.1)),
         )
 
+    if model_type == "skewed":
+        return SkewedRQVAE(
+            input_size=input_size,
+            hidden_sizes=hidden,
+            latent_size=latent_dim,
+            num_levels=int(cfg["num_layers"]),
+            code_book_sizes=cfg["code_book_sizes"],
+            dropout=float(cfg["dropout"]),
+            decay=0.99,
+            loss_type="mse",
+            latent_loss_weight=beta,
+            skew_top_k=cfg.get("skew_top_k", 15),
+            skew_share=float(cfg.get("skew_share", 0.9)),
+        )
+
     if model_type == "balanced" or "code_book_sizes" in cfg:
         # BalancedRQVAE handles both balanced and naive (huge capacity_ratio)
         # variants; its capacity_ratio becomes non-binding for naive configs.
@@ -179,7 +203,8 @@ def main():
     parser.add_argument("--model-type", type=str, default="sinkhorn",
                         choices=list(MODEL_TYPES),
                         help="sinkhorn = SinkhornRQVAE; balanced = BalancedRQVAE; "
-                             "naive = capacity-unconstrained RQ-VAE ablation.")
+                             "naive = capacity-unconstrained RQ-VAE ablation; "
+                             "skewed = SkewedRQVAE (anti-balanced quotas).")
     parser.add_argument(
         "--config", type=str, default=None,
         help="YAML config used during training (must match ckpt architecture). "

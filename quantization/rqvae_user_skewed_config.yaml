@@ -1,0 +1,46 @@
+# Config for the SKEWED (anti-balanced) user RQ-VAE ablation.
+#
+# Opposite of `rqvae_user_balanced_config.yaml`: instead of capping every code
+# at ceil(1.2 * N / K) (uniform allocation), a small number of dominant codes
+# absorb most of the data:
+#   - layer 0 (K=32): 15 dominant codes share skew_share=0.9 of all users
+#     (~6% each), the other 17 codes split the remaining 10% (~0.6% each).
+#   - deeper layers use the same relative ratio, i.e.
+#     top_k = round(15 * K_l / 32) -> [15, 30, 60, 60, 120, 120].
+#     Pass a list to `skew_top_k` if you want explicit per-layer counts.
+#
+# Architecture / training hyper-parameters are identical to the balanced
+# config, so the ONLY difference is the assignment strategy.
+#
+# Produces:
+#   ckpt/{category}/rqvae/rqvae-{category}-user-skewed.pth
+#   cache/AmazonReviews2014/{category}/codebook/codebook-user-skewed.json
+
+dataset:
+  name: "Beauty"
+  type: "AmazonReviews2014"
+  cache_dir: "cache"
+
+data_processing:
+  embedding_file: ~          # auto-detected: prefer user_pca_embeddings_{pca_dim}d.npy
+  pca_dim: 512
+  drop_pad_row: true         # drop zero [PAD] row 0 before training
+
+RQ-VAE:
+  input_dim: 512             # informational; real dim inferred from embedding matrix
+  hidden_dim: [1024, 512]
+  latent_dim: 256
+  num_layers: 6
+  code_book_sizes: [32, 64, 128, 128, 256, 256]   # same as balanced ablation
+  skew_top_k: 15             # layer 0: 15 of 32 codes are dominant (scaled proportionally for deeper layers)
+  skew_share: 0.9            # dominant codes jointly take 90% of the samples
+  dropout: 0.0
+  beta: 0.25
+  epochs: 200
+  batch_size: 4096
+  optimizer: "AdamW"
+  lr: 0.001
+  weight_decay: 0.0
+
+training:
+  device: "cuda:0"
