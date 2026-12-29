@@ -219,7 +219,8 @@ def main():
     # ── logging ────────────────────────────────────────────────────────────
     log_dir = Path("logs") / "rqvae" / category
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / f"training_user_balanced_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+    log_tag = "naive" if "naive" in (args.codebook_name or "") else "balanced"
+    log_path = log_dir / f"training_user_{log_tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(levelname)s - %(message)s",
@@ -316,7 +317,7 @@ def main():
         "code_book_sizes": code_shape,
         "capacity_ratio": capacity_ratio,
     })
-    stats_path = codebook_dir / "codebook-user-balanced-stats.json"
+    stats_path = codebook_dir / f"{codebook_path.stem}-stats.json"
     with open(stats_path, "w", encoding="utf-8") as f:
         json.dump(stats, f, indent=2)
 

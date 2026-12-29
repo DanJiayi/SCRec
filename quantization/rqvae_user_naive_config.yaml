@@ -1,0 +1,41 @@
+# Config for the NAIVE (capacity-unconstrained) RQ-VAE ablation.
+#
+# This is intentionally identical to `rqvae_user_balanced_config.yaml` except
+# for `capacity_ratio`: it is set to 1e9 so that
+#     cap = ceil(capacity_ratio * N / K)
+# is never binding and `balanced_argmin` degenerates into plain nearest-code
+# argmin.  Running `train_rqvae_user_sid_balanced.py` with this config thus
+# gives a model whose *only* difference from the balanced run is the absence
+# of the capacity constraint (same architecture / codebooks / epochs / lr).
+#
+# Produces:
+#   ckpt/{category}/rqvae/rqvae-{category}-user-naive.pth
+#   cache/AmazonReviews2014/{category}/codebook/codebook-user-naive.json
+
+dataset:
+  name: "Beauty"
+  type: "AmazonReviews2014"
+  cache_dir: "cache"
+
+data_processing:
+  embedding_file: ~          # auto-detected: prefer user_pca_embeddings_{pca_dim}d.npy
+  pca_dim: 512
+  drop_pad_row: true         # drop zero [PAD] row 0 before training
+
+RQ-VAE:
+  input_dim: 512             # informational; real dim inferred from embedding matrix
+  hidden_dim: [1024, 512]
+  latent_dim: 256
+  num_layers: 6
+  code_book_sizes: [32, 64, 128, 128, 256, 256]   # same as balanced ablation
+  capacity_ratio: 1.0e9      # effectively infinity -> no capacity constraint
+  dropout: 0.0
+  beta: 0.25
+  epochs: 200
+  batch_size: 4096
+  optimizer: "AdamW"
+  lr: 0.001
+  weight_decay: 0.0
+
+training:
+  device: "cuda:0"

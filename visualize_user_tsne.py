@@ -337,7 +337,12 @@ def main():
 
     # ---- plot ----
     colors = discrete_colors(n_codes)
-    out = args.output or f"debug_embeddings/{method}_user_{args.space}_sid{args.layer}_{args.category}.png"
+    cb_tag = Path(args.codebook_name).stem.replace("codebook-user-", "")
+    suffix = "" if cb_tag == "sinkhorn" else f"_{cb_tag}"
+    out = args.output or (
+        f"debug_embeddings/{method}_user_{args.space}_sid{args.layer}"
+        f"{suffix}_{args.category}.png"
+    )
     Path(out).parent.mkdir(parents=True, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(11, 9), dpi=150)
